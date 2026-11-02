@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use distill::artifact::Artifact;
 use distill::cli::parse;
-use distill::command::{CommandBuildError, command_for_with_cancellation};
+use distill::command::{CommandBuildError, command_for_many_with_cancellation};
 use distill::process::{CancellationToken, Execution, install_interrupt_handler};
 use distill::record::{Record, RecordKind};
 use distill::{DiscoveryError, RedactionPolicy, StatusClass, Tool, redact};
@@ -44,11 +44,12 @@ fn main() -> ExitCode {
             policy,
         );
     }
-    let spec = match command_for_with_cancellation(&invocation, deadline, &cancellation) {
-        Ok(spec) => spec,
+    let specs = match command_for_many_with_cancellation(&invocation, deadline, &cancellation) {
+        Ok(specs) => specs,
         Err(error) => {
             let class = match error {
                 CommandBuildError::DeferredPostAction => StatusClass::PostAction,
+                CommandBuildError::MultipleCommands => StatusClass::Usage,
                 CommandBuildError::Discovery(DiscoveryError::Timeout { .. }) => {
                     StatusClass::Timeout
                 }
@@ -68,40 +69,24 @@ fn main() -> ExitCode {
         }
     };
 
-    if invocation.is_plan() {
-        let injected = plan_injected_flags(&spec);
-        let plan_program = if invocation.tool() == Tool::Gradle {
-            "gradlew".to_owned()
-        } else {
-            spec.program().to_string_lossy().into_owned()
-        };
-        emit(
-            RecordKind::Plan,
-            &format!(
-                "{label}: action={} program={} injected={injected}",
-                invocation.action(),
-                plan_program
-            ),
+    let Some(spec) = specs.first() else {
+        return cli_execution::emit_synthetic_failure(
+            &label,
+            StatusClass::GenericWrapper,
+            "no child commands planned",
+            invocation.tool(),
+            invocation.action(),
             policy,
         );
-        if let Some(root) = spec.cwd()
-            && let Some(artifact) = Artifact::for_command(
-                invocation.tool(),
-                invocation.action(),
-                root,
-                true,
-                invocation.planned_post_action(),
-            )
-        {
-            emit(RecordKind::Artifact, &artifact.render(), policy);
-        }
-        return ExitCode::SUCCESS;
+    };
+    if invocation.is_plan() {
+        return emit_plan(&label, &invocation, spec, specs.len(), policy);
     }
 
     cli_execution::run_execution(
         &label,
         &invocation,
-        &spec,
+        &specs,
         deadline,
         &cancellation,
         policy,
@@ -125,6 +110,47 @@ fn plan_injected_flags(spec: &distill::CommandSpec) -> String {
     } else {
         flags.join(",")
     }
+}
+
+fn emit_plan(
+    label: &str,
+    invocation: &distill::Invocation,
+    spec: &distill::CommandSpec,
+    command_count: usize,
+    policy: RedactionPolicy,
+) -> ExitCode {
+    let injected = plan_injected_flags(spec);
+    let plan_program = if invocation.tool() == Tool::Gradle {
+        "gradlew".to_owned()
+    } else {
+        spec.program().to_string_lossy().into_owned()
+    };
+    let file_count = if command_count > 1 {
+        format!(" files={command_count}")
+    } else {
+        String::new()
+    };
+    emit(
+        RecordKind::Plan,
+        &format!(
+            "{label}: action={} program={} injected={injected}{file_count}",
+            invocation.action(),
+            plan_program
+        ),
+        policy,
+    );
+    if let Some(root) = spec.cwd()
+        && let Some(artifact) = Artifact::for_command(
+            invocation.tool(),
+            invocation.action(),
+            root,
+            true,
+            invocation.planned_post_action(),
+        )
+    {
+        emit(RecordKind::Artifact, &artifact.render(), policy);
+    }
+    ExitCode::SUCCESS
 }
 
 fn emit(kind: RecordKind, payload: &str, policy: RedactionPolicy) {

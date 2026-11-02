@@ -9,8 +9,8 @@ mod termination;
 mod windows;
 
 pub use execute::{
-    execute, execute_until, execute_until_with_lines, execute_until_with_output, execute_with_log,
-    execute_with_log_until,
+    execute, execute_sequence_until, execute_sequence_with_log_until, execute_until,
+    execute_until_with_lines, execute_until_with_output, execute_with_log, execute_with_log_until,
 };
 pub use launch::spawn_detached_until;
 pub use model::{

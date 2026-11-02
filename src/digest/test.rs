@@ -1,5 +1,6 @@
 use super::model::{Diagnostic, Severity};
 use super::parser::{compact_text, parse_diagnostic, strip_ansi};
+use super::tap::{TapParser, is_tap_header};
 
 /// Parsed counts from a supported test runner.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -9,6 +10,8 @@ pub struct TestSummary {
     pub(super) passed: u32,
     pub(super) failed: u32,
     pub(super) skipped: u32,
+    pub(super) cancelled: u32,
+    pub(super) todo: u32,
 }
 
 impl TestSummary {
@@ -35,6 +38,15 @@ impl TestSummary {
     #[must_use]
     pub const fn has_tests(&self) -> bool {
         self.observed || self.executed > 0 || self.skipped > 0
+    }
+    #[must_use]
+    pub const fn cancelled(&self) -> u32 {
+        self.cancelled
+    }
+
+    #[must_use]
+    pub const fn todo(&self) -> u32 {
+        self.todo
     }
 }
 
@@ -76,11 +88,21 @@ pub(super) struct TestDigest {
     test_cases_observed: bool,
     pending_failure_diagnostics: Vec<TestFailure>,
     test_failures: Vec<TestFailure>,
+    tap_parser: TapParser,
 }
 
 impl TestDigest {
     pub(super) fn ingest(&mut self, text: &str) {
-        self.ingest_test_line(text);
+        if let Some(summary) = self.tap_parser.ingest(text) {
+            self.test_cases_observed = true;
+            self.test_summary = summary.counts;
+            self.test_failures.extend(summary.failures);
+        } else if !self.tap_parser.is_active() {
+            self.ingest_test_line(text);
+        }
+    }
+    pub(super) fn is_tap_output_line(&self, text: &str) -> bool {
+        self.tap_parser.is_active() || is_tap_header(text)
     }
 
     pub(super) fn merge(&mut self, other: &Self) {
@@ -102,11 +124,20 @@ impl TestDigest {
             .test_summary
             .skipped
             .saturating_add(other.test_summary.skipped);
+        self.test_summary.cancelled = self
+            .test_summary
+            .cancelled
+            .saturating_add(other.test_summary.cancelled);
+        self.test_summary.todo = self
+            .test_summary
+            .todo
+            .saturating_add(other.test_summary.todo);
         self.test_cases_observed |= other.test_cases_observed;
         self.pending_failure_diagnostics
             .extend(other.pending_failure_diagnostics.iter().cloned());
         self.test_failures
             .extend(other.test_failures.iter().cloned());
+        self.tap_parser = TapParser::default();
     }
 
     fn ingest_test_line(&mut self, text: &str) {

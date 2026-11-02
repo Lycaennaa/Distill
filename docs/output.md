@@ -10,7 +10,7 @@ INFO: kind=binary state=unresolved
 
 Payload control characters and backslashes are escaped. Record kinds: `PLAN`, `DIAG`, `TEST`, `LIST`, `ACTION`, `INFO`, `RESULT`, `FAILURE`, `FALLBACK`, and `LOG`.
 
-Distill parses compiler, lint, XCTest, Cargo, and Gradle output into deterministic records. Swift and Cargo test summaries report executed, passed, failed, and skipped counts; Gradle summaries use standard JUnit XML reports for test tasks observed during that invocation. Failed Gradle cases emit `TEST` records with the task, test name, and JUnit reason; up to 100 failure details are emitted. The Gradle summary is omitted rather than partial if collection exceeds 4,096 test tasks, 4,096 XML files, 64 MiB per file, or 256 MiB total. Failed Gradle tasks emit a `DIAG` record with the task and the captured `What went wrong` reason when available. Test summaries omit successful case details.
+Distill parses compiler, lint, XCTest, Cargo, Gradle, and Node test output into deterministic records. Swift and Cargo summaries report executed, passed, failed, and skipped counts. Multi-file Node syntax checks run once per file; failures remain in the aggregated fallback output. Complete Node TAP 13 summaries report totals, including nonzero cancelled/todo counts, and failing test names/reasons as `TEST` records. Incomplete or unrecognized TAP falls back to captured output. Gradle summaries use JUnit XML reports for test tasks observed during that invocation and emit up to 100 failure details.
 
 - `INFO` omits unavailable metadata and the discovered root. `planned/unresolved` marks a dry run; `unresolved` means product metadata is unknown. Resolved info omits `state`.
 - Child output is never copied raw to stdout.

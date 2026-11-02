@@ -24,7 +24,8 @@ pub use cli::{
     Action, Invocation, PostAction, PostActionKind, RuntimeMode, Tool, WrapperOptions, parse,
 };
 pub use command::{
-    CommandBuildError, command_for, command_for_with_cancellation, command_for_with_deadline,
+    CommandBuildError, command_for, command_for_many, command_for_many_with_cancellation,
+    command_for_many_with_deadline, command_for_with_cancellation, command_for_with_deadline,
 };
 pub use digest::{
     Diagnostic, DiagnosticGroup, DiagnosticLocation, Digest, FALLBACK_LINE_LIMIT,
@@ -35,9 +36,9 @@ pub use discovery::{Discovery, RootKind, discover};
 pub use discovery_error::DiscoveryError;
 pub use process::{
     CancellationToken, CommandSpec, DetachedLaunchError, Execution, OutputLineSink, ProcessError,
-    RawLogSink, RawOutputSink, execute, execute_until, execute_until_with_lines,
-    execute_until_with_output, execute_with_log, execute_with_log_until, install_interrupt_handler,
-    spawn_detached_until,
+    RawLogSink, RawOutputSink, execute, execute_sequence_until, execute_sequence_with_log_until,
+    execute_until, execute_until_with_lines, execute_until_with_output, execute_with_log,
+    execute_with_log_until, install_interrupt_handler, spawn_detached_until,
 };
 pub use record::{Record, RecordKind, escape_field};
 pub use redaction::{RedactionPolicy, redact};

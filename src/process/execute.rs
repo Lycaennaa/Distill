@@ -136,6 +136,97 @@ pub fn execute_with_log_until(
     )
 }
 
+/// Execute an ordered group of direct child commands as one operation.
+///
+/// Each command shares the same absolute deadline and cancellation token.
+///
+/// # Errors
+/// Returns an error if the first process cannot produce an execution result.
+pub fn execute_sequence_until(
+    first: &CommandSpec,
+    remaining: &[CommandSpec],
+    deadline: Option<Instant>,
+    cancellation: &CancellationToken,
+) -> Result<Execution, ProcessError> {
+    execute_sequence(first, remaining, deadline, cancellation, None)
+}
+
+/// Execute an ordered command group and append all child output to one log.
+///
+/// # Errors
+/// Returns an error if the first process cannot produce an execution result.
+pub fn execute_sequence_with_log_until(
+    first: &CommandSpec,
+    remaining: &[CommandSpec],
+    deadline: Option<Instant>,
+    cancellation: &CancellationToken,
+    sink: &mut dyn RawLogSink,
+) -> Result<Execution, ProcessError> {
+    execute_sequence(first, remaining, deadline, cancellation, Some(sink))
+}
+
+fn execute_sequence(
+    first: &CommandSpec,
+    remaining: &[CommandSpec],
+    deadline: Option<Instant>,
+    cancellation: &CancellationToken,
+    mut sink: Option<&mut dyn RawLogSink>,
+) -> Result<Execution, ProcessError> {
+    let started = Instant::now();
+    let mut combined = execute_sequence_step(first, deadline, cancellation, &mut sink)?;
+    if matches!(
+        combined.report().final_status().class(),
+        StatusClass::Timeout | StatusClass::Interrupt
+    ) {
+        combined.set_duration(started.elapsed());
+        return Ok(combined);
+    }
+
+    for spec in remaining {
+        let stop_class = if cancellation.is_cancelled() {
+            Some(StatusClass::Interrupt)
+        } else if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            Some(StatusClass::Timeout)
+        } else {
+            None
+        };
+        if let Some(class) = stop_class {
+            combined.add_wrapper_status(class, "command sequence stopped before completion")?;
+            break;
+        }
+
+        let next = match execute_sequence_step(spec, deadline, cancellation, &mut sink) {
+            Ok(execution) => execution,
+            Err(error) => {
+                combined.add_wrapper_status(StatusClass::GenericWrapper, error.to_string())?;
+                break;
+            }
+        };
+        let should_stop = matches!(
+            next.report().final_status().class(),
+            StatusClass::Timeout | StatusClass::Interrupt
+        );
+        combined.absorb_output(&next)?;
+        if should_stop {
+            break;
+        }
+    }
+    combined.set_duration(started.elapsed());
+    Ok(combined)
+}
+
+fn execute_sequence_step(
+    spec: &CommandSpec,
+    deadline: Option<Instant>,
+    cancellation: &CancellationToken,
+    sink: &mut Option<&mut dyn RawLogSink>,
+) -> Result<Execution, ProcessError> {
+    sink.as_mut().map_or_else(
+        || execute_until(spec, deadline, cancellation),
+        |sink| execute_with_log_until(spec, deadline, cancellation, &mut **sink),
+    )
+}
+
 fn execute_inner(
     spec: &CommandSpec,
     started: Instant,

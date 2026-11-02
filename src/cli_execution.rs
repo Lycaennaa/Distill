@@ -5,7 +5,9 @@ use std::time::{Duration, Instant};
 
 use distill::artifact::Artifact;
 use distill::log::{LogPublication, LogPublisher, PublishedLog};
-use distill::process::{CancellationToken, Execution, execute_until, execute_with_log_until};
+use distill::process::{
+    CancellationToken, Execution, execute_sequence_until, execute_sequence_with_log_until,
+};
 use distill::record::RecordKind;
 use distill::{
     Action, DiagnosticGroup, GradleBuildFailure, RedactionPolicy, Severity, StatusClass, Tool,
@@ -286,6 +288,13 @@ fn emit_test_records(
         &format!("executed={executed} passed={passed} failed={failed} skipped={skipped}"),
         policy,
     );
+    if summary.cancelled() > 0 || summary.todo() > 0 {
+        emit(
+            RecordKind::Test,
+            &format!("cancelled={} todo={}", summary.cancelled(), summary.todo()),
+            policy,
+        );
+    }
     for failure in execution.digest().test_failures() {
         let source = failure.source().unwrap_or("<unknown>");
         let line = failure
@@ -376,15 +385,29 @@ pub fn emit_synthetic_failure(
         },
     )
 }
+#[allow(
+    clippy::too_many_lines,
+    reason = "coordinates capture, log publication, post-actions, and final records"
+)]
 pub fn run_execution(
     label: &str,
     invocation: &distill::Invocation,
-    spec: &distill::CommandSpec,
+    specs: &[distill::CommandSpec],
     deadline: Option<Instant>,
     cancellation: &CancellationToken,
     policy: RedactionPolicy,
     operation_started: Instant,
 ) -> ExitCode {
+    let Some((spec, remaining)) = specs.split_first() else {
+        return emit_synthetic_failure(
+            label,
+            StatusClass::GenericWrapper,
+            "no child commands planned",
+            invocation.tool(),
+            invocation.action(),
+            policy,
+        );
+    };
     emit_artifact(invocation, spec, policy);
     let mut log_publisher = match invocation.save_log_path() {
         Some(path) => match LogPublisher::prepare(path.to_owned()) {
@@ -402,19 +425,20 @@ pub fn run_execution(
         },
         None => None,
     };
-    let mut execution = match execute_primary(spec, deadline, cancellation, &mut log_publisher) {
-        Ok(execution) => execution,
-        Err(error) => {
-            return emit_synthetic_failure(
-                label,
-                StatusClass::GenericWrapper,
-                &error.to_string(),
-                invocation.tool(),
-                invocation.action(),
-                policy,
-            );
-        }
-    };
+    let mut execution =
+        match execute_primary(spec, remaining, deadline, cancellation, &mut log_publisher) {
+            Ok(execution) => execution,
+            Err(error) => {
+                return emit_synthetic_failure(
+                    label,
+                    StatusClass::GenericWrapper,
+                    &error.to_string(),
+                    invocation.tool(),
+                    invocation.action(),
+                    policy,
+                );
+            }
+        };
 
     let published_log = match log_publisher.as_mut() {
         Some(publisher) => {
@@ -613,14 +637,15 @@ fn emit_artifact(
 }
 
 fn execute_primary(
-    spec: &distill::CommandSpec,
+    first: &distill::CommandSpec,
+    remaining: &[distill::CommandSpec],
     deadline: Option<Instant>,
     cancellation: &CancellationToken,
     log_publisher: &mut Option<LogPublisher>,
 ) -> Result<Execution, distill::ProcessError> {
     let execution = log_publisher.as_mut().map_or_else(
-        || execute_until(spec, deadline, cancellation),
-        |sink| execute_with_log_until(spec, deadline, cancellation, sink),
+        || execute_sequence_until(first, remaining, deadline, cancellation),
+        |sink| execute_sequence_with_log_until(first, remaining, deadline, cancellation, sink),
     );
     if execution.is_err()
         && let Some(publisher) = log_publisher.as_mut()
@@ -706,7 +731,7 @@ mod tests {
             .args(["-c", "printf '%s\\n' '> Task :test'"])
             .label("fake Gradle wrapper")
             .with_status_class(StatusClass::Test);
-        execute_until(&spec, None, &CancellationToken::new())
+        distill::process::execute_until(&spec, None, &CancellationToken::new())
     }
 
     fn verify_status(

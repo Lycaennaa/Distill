@@ -65,6 +65,10 @@ enum ToolCommand {
     /// Run Cargo.
     #[command(subcommand)]
     Cargo(CargoCommand),
+    /// Run Node.js syntax checks and tests.
+    #[command(subcommand)]
+    Node(NodeCommand),
+
     /// Run a Gradle wrapper.
     Gradle(GradleArgs),
 }
@@ -85,6 +89,19 @@ enum SwiftCommand {
     Build(ActionArgs),
     Test(ActionArgs),
     Lint(ActionArgs),
+}
+#[derive(Debug, Clone, Subcommand)]
+enum NodeCommand {
+    /// Check JavaScript syntax.
+    Check(NodeCheckArgs),
+    /// Run Node's test runner.
+    Test(ActionArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+struct NodeCheckArgs {
+    #[arg(value_name = "FILE", num_args = 1.., required = true)]
+    files: Vec<OsString>,
 }
 
 #[derive(Debug, Clone, Subcommand)]
@@ -157,12 +174,16 @@ pub enum Tool {
     Xcode,
     Swift,
     Cargo,
+    Node,
+
     Gradle,
 }
 
 impl std::fmt::Display for Tool {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
+            Self::Node => "node",
+
             Self::Xcode => "xcode",
             Self::Swift => "swift",
             Self::Cargo => "cargo",
@@ -185,11 +206,14 @@ pub enum Action {
     Install,
     Xtask,
     Run,
+    Check,
 }
 
 impl std::fmt::Display for Action {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
+            Self::Check => "check",
+
             Self::Build => "build",
             Self::Test => "test",
             Self::List => "list",
@@ -211,6 +235,7 @@ pub struct Invocation {
     pub(crate) action: Action,
     pub(crate) options: WrapperOptions,
     pub(crate) post_action: Option<PostAction>,
+    pub(crate) node_test_file_start: Option<usize>,
     pub(crate) forwarded_args: Vec<OsString>,
     pub(crate) nightly: bool,
 }
@@ -290,7 +315,9 @@ where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
-    let cli = Cli::try_parse_from(arguments)?;
+    let arguments: Vec<OsString> = arguments.into_iter().map(Into::into).collect();
+    let node_test_file_tail_len = node_test_file_tail_len(&arguments);
+    let cli = Cli::try_parse_from(arguments.iter().cloned())?;
     let (tool, action, forwarded_args, nightly) = match cli.command {
         ToolCommand::Xcode(command) => match command {
             XcodeCommand::Build(args) => (Tool::Xcode, Action::Build, args.forwarded, false),
@@ -302,6 +329,11 @@ where
             SwiftCommand::Test(args) => (Tool::Swift, Action::Test, args.forwarded, false),
             SwiftCommand::Lint(args) => (Tool::Swift, Action::Lint, args.forwarded, false),
         },
+        ToolCommand::Node(command) => match command {
+            NodeCommand::Check(args) => (Tool::Node, Action::Check, args.files, false),
+            NodeCommand::Test(args) => (Tool::Node, Action::Test, args.forwarded, false),
+        },
+
         ToolCommand::Cargo(command) => {
             let (action, args) = match command {
                 CargoCommand::Build(args) => (Action::Build, args),
@@ -330,14 +362,41 @@ where
         save_log: cli.options.save_log,
         plan: cli.options.plan,
     };
+
+    let node_test_file_start = if tool == Tool::Node && action == Action::Test {
+        node_test_file_tail_len.and_then(|tail_len| forwarded_args.len().checked_sub(tail_len))
+    } else {
+        None
+    };
     Ok(Invocation {
         tool,
         action,
         options,
         post_action,
+        node_test_file_start,
         forwarded_args,
         nightly,
     })
+}
+
+/// Clap removes the child separator while parsing forwarded positional arguments.
+fn node_test_file_tail_len(arguments: &[OsString]) -> Option<usize> {
+    let command_start = arguments
+        .iter()
+        .zip(arguments.iter().skip(1))
+        .position(|(tool, action)| {
+            tool.to_str() == Some("node") && action.to_str() == Some("test")
+        })?
+        .saturating_add(2);
+    let child_arguments = arguments.get(command_start..)?;
+    let separator = child_arguments
+        .iter()
+        .position(|argument| argument.to_str() == Some("--"))?;
+    Some(
+        child_arguments
+            .len()
+            .saturating_sub(separator.saturating_add(1)),
+    )
 }
 
 /// Parse one whole-operation deadline.
@@ -619,5 +678,51 @@ mod tests {
                 );
             }
         }
+    }
+    #[test]
+    fn parses_node_check_and_test_commands() {
+        let check = parse_args(&["node", "check", "web-extension/background.js"])
+            .expect("valid Node check");
+        assert_eq!(check.tool(), Tool::Node);
+        assert_eq!(check.action(), Action::Check);
+        assert_eq!(
+            check.forwarded_args(),
+            [OsString::from("web-extension/background.js")]
+        );
+
+        let test = parse_args(&[
+            "node",
+            "test",
+            "web-extension/content.test.js",
+            "web-extension/quality.test.js",
+        ])
+        .expect("valid Node test");
+        assert_eq!(test.tool(), Tool::Node);
+        assert_eq!(test.action(), Action::Test);
+        assert_eq!(
+            test.forwarded_args(),
+            [
+                OsString::from("web-extension/content.test.js"),
+                OsString::from("web-extension/quality.test.js"),
+            ]
+        );
+        let multiple_check = parse_args(&["--cwd", ".", "node", "check", "first.js", "second.js"])
+            .expect("multiple Node check files");
+        assert_eq!(
+            multiple_check.forwarded_args(),
+            [OsString::from("first.js"), OsString::from("second.js")]
+        );
+        let planned_multiple = parse_args(&[
+            "--plan",
+            "--cwd",
+            ".",
+            "node",
+            "check",
+            "first.js",
+            "second.js",
+        ])
+        .expect("plan multiple Node check files");
+        assert!(planned_multiple.is_plan());
+        assert!(parse_args(&["node", "check"]).is_err());
     }
 }

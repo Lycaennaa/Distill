@@ -85,6 +85,23 @@ distill --cwd app gradle :app:assembleDebug
 
 </details>
 
+<details>
+<summary>Node.js</summary>
+
+```text
+distill node check <FILE...>
+distill node test <FILE...>
+```
+
+`node check` runs one direct `node --check` child per file and completes the batch so failures from multiple files are retained. `node test` requires Node.js v18.15 or newer because Distill requests TAP with `--test-reporter`; it runs Node's built-in test runner unless a caller supplies that option. Put filenames beginning with `-` after `--`; Distill uses non-option paths (`./-name` for checks and absolute paths for tests). Complete TAP 13 summaries produce `TEST` totals and failing test names/reasons; unrecognized or incomplete TAP keeps the normal failure fallback. Node actions use the selected working directory directly and do not require a package manifest.
+
+```sh
+distill --cwd web-extension node check background.js
+distill --cwd web-extension node test content.test.js quality.test.js twitch_tabs.test.js
+```
+
+</details>
+
 ## Common to all tools
 
 These Distill options apply across all tool wrappers:

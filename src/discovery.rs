@@ -130,6 +130,13 @@ pub(crate) fn discover_with_context(
         (Tool::Gradle, Action::Run) => {
             crate::gradle_discovery::discover_gradle(invocation, Action::Run, &start, context)
         }
+        (Tool::Node, Action::Check | Action::Test) => Ok(Discovery::new(
+            start,
+            None,
+            RootKind::WorkingDirectory,
+            false,
+        )),
+
         _ => Err(DiscoveryError::Missing {
             tool: invocation.tool(),
             action: invocation.action(),

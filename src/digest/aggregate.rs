@@ -234,8 +234,10 @@ impl Digest {
             Stream::Stdout => retain_tail(&mut self.stdout_tail, line),
             Stream::Stderr => retain_tail(&mut self.stderr_tail, line),
         }
-        for diagnostic in parse_diagnostics(line.text()) {
-            self.add_diagnostic(&diagnostic);
+        if !self.tests.is_tap_output_line(line.text()) {
+            for diagnostic in parse_diagnostics(line.text()) {
+                self.add_diagnostic(&diagnostic);
+            }
         }
         self.xcode.ingest(line.text());
         self.tests.ingest(line.text());

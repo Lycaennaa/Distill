@@ -1,6 +1,6 @@
 # distill
 
-`distill` produces compact, deterministic digests while wrapping Xcode, Swift, SwiftLint, Cargo, and Gradle. It runs on macOS, x86_64 Linux, and Windows x64.
+`distill` produces compact, deterministic digests while wrapping Xcode, Swift, SwiftLint, Cargo, Gradle, and Node.js check/test commands. It runs on macOS, x86_64 Linux, and Windows x64.
 
 Running the tool removes everything that was generated leaving left useful things like "build success" or "build fail" or "10 tests run, 8 pass, 2 failed, 0 skipped". Anything that isn't a success will tell you the errors and other issues. If you need to know what happened, Distill has a save log argument.
 
@@ -34,6 +34,8 @@ Building from source requires Rust 1.94+.
 distill xcode build|test|list
 distill swift build|test|lint
 distill cargo build|test|fmt|package|install|clippy|xtask
+distill node check <FILE...>
+distill node test <FILE...>
 distill gradle <TASK> [ARG...]
 ```
 

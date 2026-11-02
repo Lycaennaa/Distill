@@ -1,5 +1,6 @@
 use std::ffi::OsString;
 use std::fmt;
+use std::path::Path;
 use std::time::Instant;
 
 use crate::cli::{Action, Invocation, Tool};
@@ -19,6 +20,7 @@ use crate::tool_args::{
 pub enum CommandBuildError {
     DeferredPostAction,
     Discovery(DiscoveryError),
+    MultipleCommands,
 }
 
 impl fmt::Display for CommandBuildError {
@@ -26,6 +28,9 @@ impl fmt::Display for CommandBuildError {
         match self {
             Self::DeferredPostAction => formatter.write_str("post-actions are not available yet"),
             Self::Discovery(error) => error.fmt(formatter),
+            Self::MultipleCommands => {
+                formatter.write_str("invocation expands to multiple child commands")
+            }
         }
     }
 }
@@ -54,6 +59,40 @@ pub fn command_for_with_deadline(
     command_for_with_context(invocation, deadline, None)
 }
 
+/// Construct all direct commands represented by an invocation.
+///
+/// Node syntax checks expand to one `node --check` process per file; other
+/// invocations produce one command.
+///
+/// # Errors
+/// Returns an error when discovery or validation fails.
+pub fn command_for_many(invocation: &Invocation) -> Result<Vec<CommandSpec>, CommandBuildError> {
+    command_for_many_with_context(invocation, None, None)
+}
+
+/// Construct all commands while enforcing one invocation-wide deadline.
+///
+/// # Errors
+/// Returns an error when discovery or validation fails.
+pub fn command_for_many_with_deadline(
+    invocation: &Invocation,
+    deadline: Option<Instant>,
+) -> Result<Vec<CommandSpec>, CommandBuildError> {
+    command_for_many_with_context(invocation, deadline, None)
+}
+
+/// Construct all commands with deadline and cooperative cancellation checks.
+///
+/// # Errors
+/// Returns an error when discovery, cancellation, or validation fails.
+pub fn command_for_many_with_cancellation(
+    invocation: &Invocation,
+    deadline: Option<Instant>,
+    cancellation: &CancellationToken,
+) -> Result<Vec<CommandSpec>, CommandBuildError> {
+    command_for_many_with_context(invocation, deadline, Some(cancellation))
+}
+
 /// Construct a command with deadline and cooperative cancellation checks.
 ///
 /// # Errors
@@ -71,6 +110,10 @@ fn command_for_with_context(
     deadline: Option<Instant>,
     cancellation: Option<&CancellationToken>,
 ) -> Result<CommandSpec, CommandBuildError> {
+    if has_multiple_node_check_files(invocation) {
+        return Err(CommandBuildError::MultipleCommands);
+    }
+
     let context = DiscoveryContext::new(deadline, cancellation);
     let discovery =
         discover_with_context(invocation, context).map_err(CommandBuildError::Discovery)?;
@@ -105,8 +148,35 @@ fn command_for_with_context(
         }
     }
 
-    let forwarded = normalized_forwarded_args(invocation, &discovery);
-    for option in automatic_flags(invocation.tool(), invocation.action(), &forwarded) {
+    let mut forwarded = normalized_forwarded_args(invocation, &discovery);
+    let file_start = invocation.node_test_file_start;
+    let flag_args = file_start
+        .and_then(|file_start| forwarded.get(..file_start))
+        .unwrap_or(&forwarded);
+    let automatic = automatic_flags(invocation.tool(), invocation.action(), flag_args);
+
+    if invocation.tool() == Tool::Node && invocation.action() == Action::Check {
+        for file in &mut forwarded {
+            normalize_node_file_path(file, Path::new("."));
+        }
+    } else if invocation.tool() == Tool::Node
+        && invocation.action() == Action::Test
+        && let Some(mut file_start) = file_start
+    {
+        if file_start > 0
+            && forwarded
+                .get(file_start.saturating_sub(1))
+                .is_some_and(|argument| argument.to_str() == Some("--"))
+        {
+            let separator = file_start.saturating_sub(1);
+            let _ = forwarded.remove(separator);
+            file_start = separator;
+        }
+        for file in forwarded.iter_mut().skip(file_start) {
+            normalize_node_file_path(file, discovery.root());
+        }
+    }
+    for option in automatic {
         spec = spec.injected_arg(option);
     }
     spec = spec.args(forwarded);
@@ -117,6 +187,51 @@ fn command_for_with_context(
     Ok(spec)
 }
 
+fn command_for_many_with_context(
+    invocation: &Invocation,
+    deadline: Option<Instant>,
+    cancellation: Option<&CancellationToken>,
+) -> Result<Vec<CommandSpec>, CommandBuildError> {
+    if !has_multiple_node_check_files(invocation) {
+        return command_for_with_context(invocation, deadline, cancellation).map(|spec| vec![spec]);
+    }
+
+    let context = DiscoveryContext::new(deadline, cancellation);
+    let discovery =
+        discover_with_context(invocation, context).map_err(CommandBuildError::Discovery)?;
+    check_deadline(context, discovery.root()).map_err(CommandBuildError::Discovery)?;
+    let working_directory = discovery.root().to_path_buf();
+    let label = format!("{} {}", invocation.tool(), invocation.action());
+    let mut commands = Vec::with_capacity(invocation.forwarded_args().len());
+    for file in invocation.forwarded_args() {
+        let mut file = file.clone();
+        normalize_node_file_path(&mut file, Path::new("."));
+        commands.push(
+            CommandSpec::new("node")
+                .arg("--check")
+                .arg(file)
+                .label(label.clone())
+                .with_status_class(StatusClass::Lint)
+                .current_dir(working_directory.clone()),
+        );
+    }
+    Ok(commands)
+}
+
+fn has_multiple_node_check_files(invocation: &Invocation) -> bool {
+    invocation.tool() == Tool::Node
+        && invocation.action() == Action::Check
+        && invocation.forwarded_args().len() > 1
+}
+
+fn normalize_node_file_path(file: &mut OsString, base: &Path) {
+    if file.as_encoded_bytes().first() == Some(&b'-') {
+        let mut path = base.to_path_buf();
+        path.push(std::mem::take(file));
+        *file = path.into_os_string();
+    }
+}
+
 fn normalized_forwarded_args(invocation: &Invocation, discovery: &Discovery) -> Vec<OsString> {
     let arguments = invocation.forwarded_args();
     if !discovery.is_explicit() {
@@ -125,7 +240,7 @@ fn normalized_forwarded_args(invocation: &Invocation, discovery: &Discovery) -> 
     let names = match invocation.tool() {
         Tool::Xcode => &["-workspace", "-project"][..],
         Tool::Swift => &["--package-path", "--manifest-path"][..],
-        Tool::Gradle => &[][..],
+        Tool::Node | Tool::Gradle => &[][..],
         Tool::Cargo if invocation.action() == Action::Install => &["--path"][..],
         Tool::Cargo => &["--manifest-path"][..],
     };
@@ -159,6 +274,9 @@ const fn command_mapping(invocation: &Invocation) -> (&'static str, &'static str
         (Tool::Cargo, Action::Install) => ("cargo", "install", StatusClass::Compile),
         (Tool::Cargo, Action::Clippy) => ("cargo", "clippy", StatusClass::Lint),
         (Tool::Cargo, Action::Xtask) => ("cargo", "xtask", StatusClass::Compile),
+        (Tool::Node, Action::Check) => ("node", "--check", StatusClass::Lint),
+        (Tool::Node, Action::Test) => ("node", "--test", StatusClass::Test),
+
         _ => ("", "", StatusClass::Compile),
     }
 }
@@ -303,6 +421,10 @@ fn gradle_wrapper_command(discovery: &Discovery) -> CommandSpec {
 
 fn automatic_flags(tool: Tool, action: Action, forwarded: &[OsString]) -> Vec<OsString> {
     match (tool, action) {
+        (Tool::Node, Action::Test) if !has_long_option(forwarded, "--test-reporter") => {
+            vec![OsString::from("--test-reporter=tap")]
+        }
+
         (Tool::Xcode, Action::Build | Action::Test) if !has_user_verbosity(forwarded) => {
             vec![OsString::from("-quiet")]
         }
@@ -730,6 +852,150 @@ mod tests {
             std::path::PathBuf::from(r"C:\Program Files\Java\jdk-21")
                 .join("bin/java.exe")
                 .into_os_string()
+        );
+    }
+    #[test]
+    fn maps_node_check_and_test_to_native_commands() {
+        let check =
+            crate::cli::parse(["distill", "node", "check", "script.js"]).expect("valid Node check");
+        assert_eq!(
+            command_mapping(&check),
+            ("node", "--check", StatusClass::Lint)
+        );
+
+        let test = crate::cli::parse(["distill", "node", "test", "script.test.js"])
+            .expect("valid Node test");
+        assert_eq!(
+            command_mapping(&test),
+            ("node", "--test", StatusClass::Test)
+        );
+    }
+    #[test]
+    fn node_test_defaults_to_tap_and_respects_explicit_reporters() {
+        let default = command_for(&invocation(&["node", "test", "first.test.js"]))
+            .expect("default Node test command");
+        assert_eq!(
+            default.arguments(),
+            &[
+                OsString::from("--test"),
+                OsString::from("--test-reporter=tap"),
+                OsString::from("first.test.js"),
+            ]
+        );
+
+        let equals = command_for(&invocation(&[
+            "node",
+            "test",
+            "--test-reporter=spec",
+            "first.test.js",
+        ]))
+        .expect("equals Node reporter");
+        assert_eq!(
+            equals.arguments(),
+            &[
+                OsString::from("--test"),
+                OsString::from("--test-reporter=spec"),
+                OsString::from("first.test.js"),
+            ]
+        );
+
+        let separate = command_for(&invocation(&[
+            "node",
+            "test",
+            "--test-reporter",
+            "spec",
+            "first.test.js",
+        ]))
+        .expect("separate Node reporter");
+        assert_eq!(
+            separate.arguments(),
+            &[
+                OsString::from("--test"),
+                OsString::from("--test-reporter"),
+                OsString::from("spec"),
+                OsString::from("first.test.js"),
+            ]
+        );
+    }
+    #[test]
+    fn expands_multi_file_node_checks_into_one_direct_command_per_file() {
+        let invocation = invocation(&["node", "check", "--", "-first.js", "second.js"]);
+        let specs = command_for_many(&invocation).expect("commands for Node check batch");
+
+        let hyphenated_file = PathBuf::from(".").join("-first.js").into_os_string();
+
+        assert_eq!(specs.len(), 2);
+        assert_eq!(
+            specs[0].arguments(),
+            &[OsString::from("--check"), hyphenated_file]
+        );
+        assert_eq!(
+            specs[1].arguments(),
+            &[OsString::from("--check"), OsString::from("second.js")]
+        );
+        assert_eq!(specs[0].status_class(), StatusClass::Lint);
+        assert_eq!(specs[1].status_class(), StatusClass::Lint);
+        assert!(matches!(
+            command_for(&invocation),
+            Err(CommandBuildError::MultipleCommands)
+        ));
+    }
+
+    #[test]
+    fn normalizes_leading_hyphen_single_node_check_file() {
+        let invocation = invocation(&["node", "check", "--", "-single.js"]);
+        let spec = command_for(&invocation).expect("single Node check command");
+        let hyphenated_file = PathBuf::from(".").join("-single.js").into_os_string();
+
+        assert_eq!(
+            spec.arguments(),
+            &[OsString::from("--check"), hyphenated_file]
+        );
+    }
+
+    #[test]
+    fn normalizes_leading_hyphen_node_test_files_after_separator() {
+        let default_invocation = invocation(&["node", "test", "--", "-default.test.js"]);
+        assert_eq!(default_invocation.node_test_file_start, Some(0));
+        let default = command_for(&default_invocation)
+            .expect("default Node test command with a hyphenated file");
+        let default_file = default
+            .cwd()
+            .expect("Node test cwd")
+            .join("-default.test.js")
+            .into_os_string();
+        assert_eq!(
+            default.arguments(),
+            &[
+                OsString::from("--test"),
+                OsString::from("--test-reporter=tap"),
+                default_file,
+            ]
+        );
+
+        let invocation = invocation(&[
+            "node",
+            "test",
+            "--test-reporter=spec",
+            "--",
+            "-first.test.js",
+            "second.test.js",
+        ]);
+        let spec = command_for(&invocation).expect("Node test command");
+        let hyphenated_file = spec
+            .cwd()
+            .expect("Node test cwd")
+            .join("-first.test.js")
+            .into_os_string();
+
+        assert_eq!(
+            spec.arguments(),
+            &[
+                OsString::from("--test"),
+                OsString::from("--test-reporter=spec"),
+                hyphenated_file,
+                OsString::from("second.test.js"),
+            ]
         );
     }
 }
