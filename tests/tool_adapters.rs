@@ -641,7 +641,10 @@ esac
         batch_stdout.contains("RESULT: node check: failed"),
         "{batch_stdout}"
     );
-    assert!(batch_stdout.contains("class=lint"));
+    assert!(
+        batch_stdout.contains("class=lint"),
+        "unexpected batch output: {batch_stdout}"
+    );
     assert!(batch_stdout.contains("owner=child"));
     assert!(batch_stdout.contains("SyntaxError: intentional failure for fail.js"));
     assert!(batch_stdout.contains("SyntaxError: intentional failure for second-fail.js"));
