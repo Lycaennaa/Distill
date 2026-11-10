@@ -268,6 +268,8 @@ const fn command_mapping(invocation: &Invocation) -> (&'static str, &'static str
         (Tool::Swift, Action::Test) => ("swift", "test", StatusClass::Test),
         (Tool::Swift, Action::Lint) => ("swiftlint", "lint", StatusClass::Lint),
         (Tool::Cargo, Action::Build) => ("cargo", "build", StatusClass::Compile),
+        (Tool::Cargo, Action::Check) => ("cargo", "check", StatusClass::Compile),
+        (Tool::Cargo, Action::Run) => ("cargo", "run", StatusClass::Runtime),
         (Tool::Cargo, Action::Test) => ("cargo", "test", StatusClass::Test),
         (Tool::Cargo, Action::Fmt) => ("cargo", "fmt", StatusClass::Lint),
         (Tool::Cargo, Action::Package) => ("cargo", "package", StatusClass::Compile),
@@ -433,7 +435,13 @@ fn automatic_flags(tool: Tool, action: Action, forwarded: &[OsString]) -> Vec<Os
         }
         (
             Tool::Cargo,
-            Action::Build | Action::Test | Action::Package | Action::Clippy | Action::Install,
+            Action::Build
+            | Action::Check
+            | Action::Run
+            | Action::Test
+            | Action::Package
+            | Action::Clippy
+            | Action::Install,
         ) => {
             let mut flags = Vec::new();
             if !has_user_verbosity(forwarded) {
@@ -505,6 +513,42 @@ mod tests {
             ]
         );
         assert_eq!(spec.status_class(), StatusClass::Lint);
+    }
+
+    #[test]
+    fn cargo_check_injects_diagnostics_flags_and_uses_compile_status() {
+        let invocation = invocation(&["cargo", "check", "--workspace"]);
+        let spec = command_for(&invocation).expect("command should build");
+
+        assert_eq!(
+            spec.arguments(),
+            &[
+                OsString::from("check"),
+                OsString::from("--quiet"),
+                OsString::from("--message-format=json-diagnostic-rendered-ansi"),
+                OsString::from("--workspace")
+            ]
+        );
+        assert_eq!(spec.status_class(), StatusClass::Compile);
+    }
+
+    #[test]
+    fn cargo_run_injects_diagnostics_and_preserves_program_arguments() {
+        let invocation = invocation(&["cargo", "run", "--release", "--", "--sample"]);
+        let spec = command_for(&invocation).expect("command should build");
+
+        assert_eq!(
+            spec.arguments(),
+            &[
+                OsString::from("run"),
+                OsString::from("--quiet"),
+                OsString::from("--message-format=json-diagnostic-rendered-ansi"),
+                OsString::from("--release"),
+                OsString::from("--"),
+                OsString::from("--sample")
+            ]
+        );
+        assert_eq!(spec.status_class(), StatusClass::Runtime);
     }
 
     #[test]

@@ -107,6 +107,8 @@ struct NodeCheckArgs {
 #[derive(Debug, Clone, Subcommand)]
 enum CargoCommand {
     Build(CargoActionArgs),
+    Check(CargoActionArgs),
+    Run(CargoActionArgs),
     Test(CargoActionArgs),
     Fmt(CargoActionArgs),
     Package(CargoActionArgs),
@@ -317,7 +319,12 @@ where
 {
     let arguments: Vec<OsString> = arguments.into_iter().map(Into::into).collect();
     let node_test_file_tail_len = node_test_file_tail_len(&arguments);
-    let cli = Cli::try_parse_from(arguments.iter().cloned())?;
+    let (cli, cargo_run_child_arguments) =
+        if let Some((cli, child_arguments)) = cargo_run_cli(&arguments) {
+            (cli, Some(child_arguments))
+        } else {
+            (Cli::try_parse_from(arguments.iter().cloned())?, None)
+        };
     let (tool, action, forwarded_args, nightly) = match cli.command {
         ToolCommand::Xcode(command) => match command {
             XcodeCommand::Build(args) => (Tool::Xcode, Action::Build, args.forwarded, false),
@@ -337,6 +344,16 @@ where
         ToolCommand::Cargo(command) => {
             let (action, args) = match command {
                 CargoCommand::Build(args) => (Action::Build, args),
+                CargoCommand::Check(args) => (Action::Check, args),
+                CargoCommand::Run(mut args) => {
+                    if let Some(program_arguments) = cargo_run_child_arguments {
+                        args.action.forwarded.push(OsString::from("--"));
+                        args.action
+                            .forwarded
+                            .extend(program_arguments.iter().cloned());
+                    }
+                    (Action::Run, args)
+                }
                 CargoCommand::Test(args) => (Action::Test, args),
                 CargoCommand::Fmt(args) => (Action::Fmt, args),
                 CargoCommand::Package(args) => (Action::Package, args),
@@ -399,6 +416,19 @@ fn node_test_file_tail_len(arguments: &[OsString]) -> Option<usize> {
     )
 }
 
+/// Split Cargo run's child arguments only after parsing confirms the top-level action.
+fn cargo_run_cli(arguments: &[OsString]) -> Option<(Cli, &[OsString])> {
+    let separator = arguments
+        .iter()
+        .position(|argument| argument.to_str() == Some("--"))?;
+    let (before_separator, separator_and_program_arguments) =
+        arguments.split_at_checked(separator)?;
+    let (_, program_arguments) = separator_and_program_arguments.split_first()?;
+    let cli = Cli::try_parse_from(before_separator.iter().cloned()).ok()?;
+    let is_cargo_run = matches!(&cli.command, ToolCommand::Cargo(CargoCommand::Run(_)));
+    is_cargo_run.then_some((cli, program_arguments))
+}
+
 /// Parse one whole-operation deadline.
 ///
 /// # Errors
@@ -453,6 +483,8 @@ mod tests {
             ["cargo", "install"].as_slice(),
             ["cargo", "clippy"].as_slice(),
             ["cargo", "xtask"].as_slice(),
+            ["cargo", "check"].as_slice(),
+            ["cargo", "run"].as_slice(),
         ] {
             assert!(parse_args(args).is_ok(), "args: {args:?}");
         }
@@ -468,6 +500,35 @@ mod tests {
             ["ci", "--all"].map(OsString::from)
         );
         assert!(invocation.nightly);
+    }
+
+    #[test]
+    fn cargo_xtask_arguments_resembling_cargo_run_are_not_split() {
+        let invocation = parse_args(&["cargo", "xtask", "cargo", "run", "--", "task"])
+            .expect("valid invocation");
+
+        assert_eq!(invocation.action, Action::Xtask);
+        assert_eq!(
+            invocation.forwarded_args,
+            ["cargo", "run", "--", "task"].map(OsString::from)
+        );
+    }
+
+    #[test]
+    fn cargo_run_bypasses_wrapper_flags_for_program_arguments() {
+        let invocation = parse_args(&["cargo", "run", "--nightly", "--release", "--", "--version"])
+            .expect("valid invocation");
+
+        assert_eq!(invocation.action, Action::Run);
+        assert!(invocation.nightly);
+        assert_eq!(
+            invocation.forwarded_args,
+            [
+                OsString::from("--release"),
+                OsString::from("--"),
+                OsString::from("--version")
+            ]
+        );
     }
 
     #[test]

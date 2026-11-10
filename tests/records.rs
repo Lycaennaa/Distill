@@ -89,6 +89,11 @@ xtask)
   printf 'received args: %s\n' "$*" >&2
   exit 1
   ;;
+run)
+  printf 'received args: %s\n' "$*" >&2
+  printf 'program stdout: fake Cargo run output\n'
+  exit 7
+  ;;
 esac
 exit 2
 "#,
@@ -153,6 +158,26 @@ fn cargo_test_summarizes_results_and_forwards_options() -> TestResult {
     assert!(stdout.contains("TEST: executed=3 passed=2 failed=1 skipped=1"));
     assert!(stdout.contains("class=test owner=child"));
     assert!(stdout.contains("FALLBACK: stdout: test result: FAILED."));
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn cargo_run_preserves_program_output_and_runtime_failures() -> TestResult {
+    let (root, bin) = fake_cargo_fixture("cargo-run-runtime")?;
+    let output = run_cargo(
+        &root,
+        &bin,
+        &["cargo", "run", "--release", "--", "--version"],
+    )?;
+
+    assert_eq!(output.status.code(), Some(7));
+    let stdout = String::from_utf8(output.stdout)?;
+    assert!(stdout.contains(
+        "received args: run --quiet --message-format=json-diagnostic-rendered-ansi --release -- --version"
+    ));
+    assert!(stdout.contains("FALLBACK: stdout: program stdout: fake Cargo run output"));
+    assert!(stdout.contains("class=runtime owner=child"));
     fs::remove_dir_all(root)?;
     Ok(())
 }

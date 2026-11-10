@@ -42,12 +42,12 @@ distill swift lint --config .swiftlint.yml
 <summary>Cargo</summary>
 
 ```text
-distill cargo build|test|fmt|package|install|clippy|xtask
+distill cargo build|check|run|test|fmt|package|install|clippy|xtask
 ```
 
 Cargo root-based actions search the selected directory (`--cwd`) and its ancestors for a package manifest; missing or ambiguous roots fail. Explicit `--manifest-path` values are validated and disable automatic discovery.
 
-Cargo build/test/Clippy/install add `--quiet` unless verbosity is requested and `--message-format=json-diagnostic-rendered-ansi` unless another message format is supplied. Cargo package adds only `--quiet` unless verbosity is requested; Cargo fmt and xtask add no flags. Place Distill's `--nightly` before Cargo arguments and any `--` separator to select the host's nightly toolchain for any Cargo action.
+Cargo build/check/run/test/Clippy/install add `--quiet` unless verbosity is requested and `--message-format=json-diagnostic-rendered-ansi` unless another message format is supplied. Cargo run forwards arguments after `--` to the launched program. Cargo package adds only `--quiet` unless verbosity is requested; Cargo fmt and xtask add no flags. Place Distill's `--nightly` before Cargo arguments and any `--` separator to select the host's nightly toolchain for any Cargo action.
 
 Cargo install supports registry/Git installs from the selected working directory. Without `--path`, Cargo install uses the selected working directory; with `--path`, Distill validates and selects the local Cargo package directory before launching Cargo.
 
@@ -55,6 +55,8 @@ Cargo xtask forwards its task arguments unchanged and adds no automatic flags. I
 
 ```sh
 distill --timeout 5m cargo clippy --all-targets --all-features
+distill cargo check --all-targets
+distill cargo run --release -- --help
 distill cargo fmt --check
 distill cargo test --all-targets
 distill cargo test --locked --offline --all-targets

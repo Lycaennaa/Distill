@@ -120,6 +120,8 @@ pub(crate) fn discover_with_context(
         (
             Tool::Cargo,
             action @ (Action::Build
+            | Action::Check
+            | Action::Run
             | Action::Test
             | Action::Fmt
             | Action::Package

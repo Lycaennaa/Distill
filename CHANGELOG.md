@@ -5,6 +5,7 @@ Notable user-visible changes are recorded here.
 ## Unreleased
 
 - Add x86_64 Linux GNU support and native Linux CI.
+- Add Cargo check and run support, including forwarding arguments after `--` to the launched program.
 
 ## v3.0.0
 
