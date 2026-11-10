@@ -20,7 +20,7 @@ static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
 fn fixture(name: &str) -> TestResult<PathBuf> {
     let id = NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed);
     let root =
-        PathBuf::from("target").join(format!("distill-phase2-{name}-{}-{id}", std::process::id()));
+        std::env::temp_dir().join(format!("distill-phase2-{name}-{}-{id}", std::process::id()));
     drop(fs::remove_dir_all(&root));
     fs::create_dir_all(&root)?;
     Ok(fs::canonicalize(root)?)
