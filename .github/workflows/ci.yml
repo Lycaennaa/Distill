@@ -70,6 +70,8 @@ jobs:
         run: cargo test --locked --lib
       - name: Run Windows process tests
         run: cargo test --locked --test process_windows
+      - name: Run Windows CLI tests
+        run: cargo test --locked --test windows_cli
       - name: Run Windows Clippy
         run: cargo clippy --locked --lib -- -D warnings
       - name: Build and smoke the Windows binary

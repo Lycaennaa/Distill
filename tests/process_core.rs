@@ -49,18 +49,24 @@ fn failing_child_uses_signal_tail_fallback() {
 
 #[test]
 fn timeout_terminates_process_group() {
+    let started = std::time::Instant::now();
     let execution = execute(
         &shell("sleep 30"),
         Some(Duration::from_millis(100)),
         &CancellationToken::new(),
     )
     .expect("execution should complete");
+    let elapsed = started.elapsed();
 
     assert_eq!(
         execution.report().final_status().class(),
         StatusClass::Timeout
     );
     assert_eq!(execution.report().final_status().code(), 124);
+    assert!(
+        elapsed < Duration::from_secs(8),
+        "timeout cleanup took {elapsed:?}"
+    );
 }
 
 #[test]
@@ -87,18 +93,24 @@ fn timeout_keeps_a_non_newline_terminated_output_fragment() {
 
 #[test]
 fn deadline_covers_descendant_holding_output_pipe() {
+    let started = std::time::Instant::now();
     let execution = execute(
         &shell("trap '' TERM; sleep 30 >/dev/null 2>&1 & wait"),
         Some(Duration::from_millis(100)),
         &CancellationToken::new(),
     )
     .expect("execution should complete");
+    let elapsed = started.elapsed();
 
     assert_eq!(
         execution.report().final_status().class(),
         StatusClass::Timeout
     );
     assert_eq!(execution.report().final_status().code(), 124);
+    assert!(
+        elapsed < Duration::from_secs(8),
+        "descendant timeout cleanup took {elapsed:?}"
+    );
 }
 
 #[test]

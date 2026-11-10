@@ -56,10 +56,28 @@ fn sorts_severity_then_source_and_line() {
         "error",
     ));
 
+    digest.add_diagnostic(&Diagnostic::new(
+        Severity::Error,
+        Some("same.swift".to_owned()),
+        Some(20),
+        None,
+        "later error",
+    ));
+    digest.add_diagnostic(&Diagnostic::new(
+        Severity::Error,
+        Some("same.swift".to_owned()),
+        Some(10),
+        None,
+        "earlier error",
+    ));
     let groups = digest.diagnostics();
     assert_eq!(groups[0].source(), Some("a.swift"));
-    assert_eq!(groups[1].source(), Some("z.swift"));
-    assert_eq!(groups[2].severity(), Severity::Warning);
+    assert_eq!(groups[1].source(), Some("same.swift"));
+    assert_eq!(groups[1].locations()[0].line(), Some(10));
+    assert_eq!(groups[2].source(), Some("same.swift"));
+    assert_eq!(groups[2].locations()[0].line(), Some(20));
+    assert_eq!(groups[3].source(), Some("z.swift"));
+    assert_eq!(groups[4].severity(), Severity::Warning);
 }
 
 #[test]

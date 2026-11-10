@@ -36,6 +36,7 @@ fn xcode_stream_uses_app_bundle_and_applies_mandatory_email_redaction() -> TestR
     let stderr = String::from_utf8(output.stderr)?;
     assert!(stderr.contains("contact [EMAIL]"));
     assert!(!stdout.contains("person@example.com"));
+    assert!(!stderr.contains("person@example.com"));
     assert!(stdout.contains("kind=app"));
     assert!(!stdout.contains("class=success"));
     assert!(stdout.contains("RESULT: xcode build: succeeded"));
