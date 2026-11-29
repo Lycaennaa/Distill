@@ -134,7 +134,7 @@ fn posix_acl_has_untrusted_access(
     let mask = acl.mask.unwrap_or(0x07);
     let sensitive_permissions = if is_directory { 0x02 } else { 0x07 };
 
-    if acl.users.iter().any(|(uid, permissions)| {
+    Ok(acl.users.iter().any(|(uid, permissions)| {
         *uid != current_uid && *uid != 0 && permissions & mask & sensitive_permissions != 0
     }) || acl
         .groups
@@ -145,11 +145,7 @@ fn posix_acl_has_untrusted_access(
             .is_some_and(|permissions| permissions & mask & sensitive_permissions != 0)
         || acl
             .other
-            .is_some_and(|permissions| permissions & sensitive_permissions != 0)
-    {
-        return Ok(true);
-    }
-    Ok(false)
+            .is_some_and(|permissions| permissions & sensitive_permissions != 0))
 }
 pub(super) fn linux_acl_has_disallowed_access(
     access_acl: Option<&[u8]>,
