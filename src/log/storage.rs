@@ -31,10 +31,10 @@ pub(super) fn validate_parent(directory: &File) -> Result<(), LogError> {
             "log directory is unsafe for exclusive publication",
         ));
     }
-    if crate::acl::has_extended_acl(directory)
+    if crate::acl::has_disallowed_acl(directory)
         .map_err(|error| LogError::new(format!("cannot inspect log directory ACL: {error}")))?
     {
-        return Err(LogError::new("log directory has an extended ACL"));
+        return Err(LogError::new("log directory has a disallowed ACL"));
     }
     Ok(())
 }
@@ -105,10 +105,10 @@ pub(super) fn reserve_lock(
     if !metadata.is_file() {
         return Err(LogError::new("log reservation is not a regular file"));
     }
-    if crate::acl::has_extended_acl(&lock)
+    if crate::acl::has_disallowed_acl(&lock)
         .map_err(|error| LogError::new(format!("cannot inspect reservation ACL: {error}")))?
     {
-        return Err(LogError::new("log reservation has an extended ACL"));
+        return Err(LogError::new("log reservation has a disallowed ACL"));
     }
     nix::sys::stat::fchmod(
         lock.as_fd(),
@@ -204,10 +204,10 @@ impl TempWorkspace {
             nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR,
         )
         .map_err(|error| LogError::new(format!("cannot secure temporary log: {error}")))?;
-        if crate::acl::has_extended_acl(&file)
+        if crate::acl::has_disallowed_acl(&file)
             .map_err(|error| LogError::new(format!("cannot inspect temporary log ACL: {error}")))?
         {
-            return Err(LogError::new("temporary log has an extended ACL"));
+            return Err(LogError::new("temporary log has a disallowed ACL"));
         }
         Ok(file)
     }
@@ -280,10 +280,10 @@ fn open_stage_directory(parent: &File, name: &str) -> Result<File, LogError> {
     {
         return Err(LogError::new("log workspace is not a private directory"));
     }
-    if crate::acl::has_extended_acl(&directory)
+    if crate::acl::has_disallowed_acl(&directory)
         .map_err(|error| LogError::new(format!("cannot inspect workspace ACL: {error}")))?
     {
-        return Err(LogError::new("log workspace has an extended ACL"));
+        return Err(LogError::new("log workspace has a disallowed ACL"));
     }
     nix::sys::stat::fchmod(directory.as_fd(), nix::sys::stat::Mode::S_IRWXU)
         .map_err(|error| LogError::new(format!("cannot secure private log workspace: {error}")))?;
@@ -464,7 +464,7 @@ mod tests {
         assert!(acl_status.success());
 
         let directory = open_directory(&path).expect("open ACL test directory");
-        let acl_present = crate::acl::has_extended_acl(&directory).expect("inspect ACL");
+        let acl_present = crate::acl::has_disallowed_acl(&directory).expect("inspect ACL");
         let validation = validate_parent(&directory);
         drop(directory);
         let clear_status = std::process::Command::new("/bin/chmod")

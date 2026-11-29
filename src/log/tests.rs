@@ -1,4 +1,6 @@
 use std::fs;
+#[cfg(target_os = "macos")]
+use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
 use super::*;
@@ -75,6 +77,49 @@ fn publishes_sanitized_log_with_checksum() {
     assert_eq!(published.checksum().len(), 64);
     drop(fs::remove_file(&path));
     remove_lock_file(&path);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn deny_only_acl_allows_saved_log_publication() {
+    let parent = std::env::temp_dir().join(format!("distill-acl-deny-{}", std::process::id()));
+    drop(fs::remove_dir_all(&parent));
+    fs::create_dir(&parent).expect("create ACL test directory");
+    let mut permissions = fs::metadata(&parent)
+        .expect("inspect ACL test directory")
+        .permissions();
+    permissions.set_mode(0o700);
+    fs::set_permissions(&parent, permissions).expect("restrict ACL test directory mode");
+    let acl_status = std::process::Command::new("/bin/chmod")
+        .args(["+a", "everyone deny delete"])
+        .arg(&parent)
+        .status()
+        .expect("run ACL setup");
+    assert!(acl_status.success());
+
+    let path = parent.join("saved.log");
+    let mut publisher =
+        LogPublisher::prepare(&path).expect("deny-only ACL should allow saved-log publication");
+    publisher
+        .write_chunk(b"captured output\n")
+        .expect("capture log");
+    let result = publisher.publish(RedactionPolicy::BestEffort, None, &CancellationToken::new());
+    assert!(result.published().is_some());
+    assert_eq!(
+        fs::read_to_string(&path).expect("read published log"),
+        "captured output\n"
+    );
+    drop(publisher);
+
+    let clear_status = std::process::Command::new("/bin/chmod")
+        .arg("-N")
+        .arg(&parent)
+        .status()
+        .expect("remove ACL from test directory");
+    assert!(clear_status.success());
+    drop(fs::remove_file(&path));
+    remove_lock_file(&path);
+    fs::remove_dir_all(parent).expect("remove ACL test directory");
 }
 
 #[test]
