@@ -747,3 +747,68 @@ fn gradle_requires_a_project_wrapper() -> TestResult {
     fs::remove_dir_all(root)?;
     Ok(())
 }
+
+#[test]
+fn gradle_kotlin_compile_failure_surfaces_compiler_error_without_save_log() -> TestResult {
+    let root = fixture("gradle-kotlin-compile-failure")?;
+    let kotlin_file = root.join("app/src/main/kotlin/com/example/MainActivity.kt");
+    fs::create_dir_all(kotlin_file.parent().expect("kotlin file parent"))?;
+    fs::write(&kotlin_file, "package com.example\nclass MainActivity {}\n")?;
+    let wrapper = root.join("gradlew");
+    let kotlin_path = kotlin_file
+        .to_str()
+        .ok_or("kotlin path is not UTF-8")?
+        .to_owned();
+    fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\n\
+             printf '%s\\n' '> Task :app:compileReleaseKotlin FAILED'\n\
+             printf '%s\\n' \"e: file://{kotlin_path}:90:28 Unresolved reference 'DONT_KILL_INSTANCE'.\"\n\
+             printf '%s\\n' 'FAILURE: Build failed with an exception.'\n\
+             printf '%s\\n' '* What went wrong:'\n\
+             printf '%s\\n' \"Execution failed for task ':app:compileReleaseKotlin'.\"\n\
+             printf '%s\\n' '> Compilation error. See log for more details'\n\
+             printf '%s\\n' '* Try:'\n\
+             printf '%s\\n' 'BUILD FAILED in 2s'\n\
+             exit 1\n"
+        ),
+    )?;
+    let mut permissions = fs::metadata(&wrapper)?.permissions();
+    permissions.set_mode(0o700);
+    fs::set_permissions(&wrapper, permissions)?;
+    let bin = root.join("empty-bin");
+    fs::create_dir(&bin)?;
+
+    let output = Command::new(env!("CARGO_BIN_EXE_distill"))
+        .args([
+            "--cwd",
+            root.to_str().expect("root is UTF-8"),
+            "gradle",
+            ":app:compileReleaseKotlin",
+        ])
+        .env("PATH", &bin)
+        .output()?;
+
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout)?;
+    assert!(
+        stdout.contains(
+            "DIAG: app/src/main/kotlin/com/example/MainActivity.kt: error:90: Unresolved reference 'DONT_KILL_INSTANCE'."
+        ),
+        "stdout={stdout}"
+    );
+    assert!(
+        stdout.contains("DIAG: Gradle task :app:compileReleaseKotlin failed: Compilation error. See log for more details"),
+        "stdout={stdout}"
+    );
+    assert!(!stdout.contains("file://"), "stdout={stdout}");
+    fs::remove_dir_all(root)?;
+    Ok(())
+}

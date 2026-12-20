@@ -6,6 +6,7 @@ Notable user-visible changes are recorded here.
 
 - Add x86_64 Linux GNU support and native Linux CI.
 - Add Cargo check and run support, including forwarding arguments after `--` to the launched program.
+- Surface Kotlin `e:`/`w:` compiler diagnostics (for example, `Unresolved reference`) in normal `DIAG` output on Gradle failures, without `--save-log`.
 
 ## v3.0.0
 

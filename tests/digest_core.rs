@@ -178,3 +178,41 @@ fn retains_aggregate_xcode_counts_when_case_lines_are_absent() {
     assert_eq!(digest.test_summary().failed(), 1);
     assert_eq!(digest.test_summary().skipped(), 1);
 }
+
+#[test]
+fn kotlin_short_form_errors_become_diagnostics_with_relative_source() {
+    let root = std::env::temp_dir().join(format!("distill-kotlin-digest-{}", std::process::id()));
+    std::fs::create_dir_all(&root).expect("create fixture root");
+    let root = std::fs::canonicalize(&root).expect("canonicalize temp root");
+    let source = root.join("app/src/main/kotlin/com/example/MainActivity.kt");
+    std::fs::create_dir_all(source.parent().expect("kotlin file parent")).expect("create fixture");
+    std::fs::write(&source, "package com.example\n").expect("write fixture");
+    let source_text = source.to_string_lossy().into_owned();
+    let mut digest = Digest::default();
+    digest.ingest(&OutputLine::new(
+        Stream::Stderr,
+        0,
+        format!("e: file://{source_text}:90:28 Unresolved reference 'DONT_KILL_INSTANCE'."),
+    ));
+    digest.ingest(&OutputLine::new(
+        Stream::Stderr,
+        1,
+        "> Task :app:compileReleaseKotlin FAILED",
+    ));
+    assert!(digest.has_diagnostics());
+    let groups = digest.diagnostics();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].severity(), Severity::Error);
+    assert_eq!(groups[0].locations()[0].line(), Some(90));
+    assert_eq!(groups[0].locations()[0].column(), Some(28));
+    assert!(
+        groups[0]
+            .message()
+            .contains("Unresolved reference 'DONT_KILL_INSTANCE'")
+    );
+    assert_eq!(
+        groups[0].render_relative_to(&root),
+        "app/src/main/kotlin/com/example/MainActivity.kt: error:90: Unresolved reference 'DONT_KILL_INSTANCE'."
+    );
+    drop(std::fs::remove_dir_all(&root));
+}
