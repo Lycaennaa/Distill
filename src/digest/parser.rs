@@ -79,6 +79,9 @@ pub fn parse_diagnostic(value: &str) -> Option<Diagnostic> {
 }
 
 fn parse_text_diagnostic(value: &str) -> Option<Diagnostic> {
+    if let Some(diagnostic) = parse_short_severity_marker(value) {
+        return Some(diagnostic);
+    }
     for (token, severity) in severity_tokens() {
         if let Some(message) = value.strip_prefix(token) {
             return Some(build_diagnostic(
@@ -95,20 +98,42 @@ fn parse_text_diagnostic(value: &str) -> Option<Diagnostic> {
         }
         let spaced_marker = format!(": {token}");
         if let Some((source, message)) = value.split_once(&spaced_marker) {
-            let (source, line, column) = parse_location(source);
-            return Some(build_diagnostic(
-                severity, source, line, column, message, None,
-            ));
+            return Some(located(severity, source, message, None));
         }
         let marker = format!(":{token}");
         if let Some((source, message)) = value.split_once(&marker) {
-            let (source, line, column) = parse_location(source);
-            return Some(build_diagnostic(
-                severity, source, line, column, message, None,
-            ));
+            return Some(located(severity, source, message, None));
         }
     }
     None
+}
+
+/// Build a diagnostic from a source location and message, parsing the
+/// `path:line[:column]` prefix with [`parse_location`].
+fn located(severity: Severity, source: &str, message: &str, code: Option<&str>) -> Diagnostic {
+    let (source, line, column) = parse_location(source);
+    build_diagnostic(severity, source, line, column, message, code)
+}
+
+/// Parse Kotlin/JVM short-form markers such as
+/// `e: file:///path/Main.kt:90:28 Unresolved reference 'DONT_KILL_INSTANCE'.`
+/// and `w: /path/Main.kt:12:3 Deprecated call ...`.
+fn parse_short_severity_marker(value: &str) -> Option<Diagnostic> {
+    let (severity, rest) = if let Some(rest) = value.strip_prefix("e:") {
+        (Severity::Error, rest)
+    } else {
+        (Severity::Warning, value.strip_prefix("w:")?)
+    };
+    let rest = rest.trim_start();
+    let (location, message) = rest.split_once(' ')?;
+    let location = location.strip_prefix("file://").unwrap_or(location);
+    let (_, line, _) = parse_location(location);
+    line?;
+    let message = message.trim();
+    if message.is_empty() {
+        return None;
+    }
+    Some(located(severity, location, message, None))
 }
 
 const fn severity_tokens() -> [(&'static str, Severity); 6] {
@@ -142,15 +167,7 @@ fn parse_code_marker(value: &str, token: &str, severity: Severity) -> Option<Dia
         if let Some((source, rest)) = value.split_once(&marker)
             && let Some((code, message)) = rest.split_once("]:")
         {
-            let (source, line, column) = parse_location(source);
-            return Some(build_diagnostic(
-                severity,
-                source,
-                line,
-                column,
-                message,
-                Some(code),
-            ));
+            return Some(located(severity, source, message, Some(code)));
         }
     }
     None
@@ -431,5 +448,47 @@ mod tests {
             diagnostics.first().and_then(Diagnostic::rule),
             Some("prefer_let")
         );
+    }
+
+    #[test]
+    fn parses_kotlin_short_form_error_with_file_uri() {
+        let diagnostic = parse_diagnostic(
+            "e: file:///Users/example/app/src/main/kotlin/com/example/MainActivity.kt:90:28 \
+             Unresolved reference 'DONT_KILL_INSTANCE'.",
+        )
+        .expect("kotlin diagnostic");
+        assert_eq!(diagnostic.severity(), Severity::Error);
+        assert_eq!(
+            diagnostic.source(),
+            Some("/Users/example/app/src/main/kotlin/com/example/MainActivity.kt")
+        );
+        assert_eq!(diagnostic.line(), Some(90));
+        assert_eq!(diagnostic.column(), Some(28));
+        assert_eq!(
+            diagnostic.message(),
+            "Unresolved reference 'DONT_KILL_INSTANCE'."
+        );
+    }
+
+    #[test]
+    fn parses_kotlin_short_form_warning_and_plain_path() {
+        let diagnostic = parse_diagnostic(
+            "w: app/src/main/kotlin/com/example/MainActivity.kt:12:3 Deprecated call",
+        )
+        .expect("kotlin warning");
+        assert_eq!(diagnostic.severity(), Severity::Warning);
+        assert_eq!(
+            diagnostic.source(),
+            Some("app/src/main/kotlin/com/example/MainActivity.kt")
+        );
+        assert_eq!(diagnostic.line(), Some(12));
+        assert_eq!(diagnostic.column(), Some(3));
+        assert_eq!(diagnostic.message(), "Deprecated call");
+    }
+
+    #[test]
+    fn rejects_single_letter_prefix_without_location() {
+        assert!(parse_diagnostic("e: not a diagnostic").is_none());
+        assert!(parse_diagnostic("x: app/src/Main.kt:1:1 something").is_none());
     }
 }
