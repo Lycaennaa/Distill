@@ -2,6 +2,7 @@ mod aggregate;
 mod gradle;
 mod model;
 mod parser;
+mod swiftpm;
 mod tap;
 mod test;
 mod xcode;

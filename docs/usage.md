@@ -29,7 +29,7 @@ distill --open --stream xcode build
 distill swift build|test|lint
 ```
 
-Swift root-based actions search the selected directory (`--cwd`) and its ancestors for a package manifest; missing or ambiguous roots fail. Explicit `--package-path` and `--manifest-path` values are validated and disable automatic discovery. SwiftLint uses the selected working directory. Swift actions have no post-actions.
+Swift root-based actions search the selected directory (`--cwd`) and its ancestors for a package manifest; missing or ambiguous roots fail. Explicit `--package-path` and `--manifest-path` values are validated and disable automatic discovery. SwiftLint uses the selected working directory. Swift actions have no post-actions. Swift `build` and `test` are not quieted by default: SwiftPM's `--quiet` suppresses compiler diagnostics, leaving only `error: Build failed`. Default output therefore carries the located `DIAG` errors (file, line, message) while build progress and driver command lines are discarded.
 
 ```sh
 distill --plan swift build --configuration release

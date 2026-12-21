@@ -69,7 +69,10 @@ pub fn parse_diagnostics(value: &str) -> Vec<Diagnostic> {
     if let Some(diagnostics) = parse_json_diagnostics(value) {
         return diagnostics;
     }
-    parse_text_diagnostic(value).into_iter().collect()
+    parse_text_diagnostic(value)
+        .into_iter()
+        .filter(|diagnostic| !super::swiftpm::is_swiftpm_driver_summary(diagnostic))
+        .collect()
 }
 
 /// Parse the first diagnostic on a line.

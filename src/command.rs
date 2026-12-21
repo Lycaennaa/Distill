@@ -430,9 +430,9 @@ fn automatic_flags(tool: Tool, action: Action, forwarded: &[OsString]) -> Vec<Os
         (Tool::Xcode, Action::Build | Action::Test) if !has_user_verbosity(forwarded) => {
             vec![OsString::from("-quiet")]
         }
-        (Tool::Swift, Action::Build | Action::Test) if !has_user_verbosity(forwarded) => {
-            vec![OsString::from("--quiet")]
-        }
+        // SwiftPM's `--quiet` suppresses compiler diagnostics entirely (only
+        // `error: Build failed` survives), so default Swift builds must not
+        // be quieted. Progress lines are still discarded by the digest.
         (
             Tool::Cargo,
             Action::Build
@@ -755,9 +755,49 @@ mod tests {
     }
 
     #[test]
-    fn swift_build_constructs_command_without_post_action() {
+    fn swift_test_constructs_command_without_quiet_flag() {
         let root = PathBuf::from("target").join(format!(
-            "distill-command-post-action-{}",
+            "distill-command-swift_test_constructs_command_without_quiet_flag-{}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).expect("create Swift fixture");
+        fs::write(root.join("Package.swift"), "// fixture\n").expect("write Swift manifest");
+        let root_argument = root.to_string_lossy().into_owned();
+        let invocation = invocation(&["--cwd", &root_argument, "swift", "test"]);
+        let spec = command_for(&invocation).expect("test command should be constructed");
+        assert_eq!(spec.arguments(), &[OsString::from("test")]);
+        assert!(
+            spec.injected_options().is_empty(),
+            "swift test must not inject --quiet"
+        );
+        fs::remove_dir_all(root).expect("remove Swift fixture");
+    }
+
+    #[test]
+    fn swift_explicit_quiet_is_forwarded_unchanged() {
+        let root = PathBuf::from("target").join(format!(
+            "distill-command-swift_explicit_quiet_is_forwarded_unchanged-{}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).expect("create Swift fixture");
+        fs::write(root.join("Package.swift"), "// fixture\n").expect("write Swift manifest");
+        let root_argument = root.to_string_lossy().into_owned();
+        let invocation = invocation(&["--cwd", &root_argument, "swift", "build", "--", "--quiet"]);
+        let spec = command_for(&invocation).expect("build command should be constructed");
+        assert_eq!(
+            spec.arguments(),
+            &[OsString::from("build"), OsString::from("--quiet")]
+        );
+        assert!(
+            spec.injected_options().is_empty(),
+            "user-supplied --quiet must be forwarded, not injected"
+        );
+        fs::remove_dir_all(root).expect("remove Swift fixture");
+    }
+    #[test]
+    fn swift_build_constructs_command_without_quiet_flag() {
+        let root = PathBuf::from("target").join(format!(
+            "distill-command-swift_build_constructs_command_without_quiet_flag-{}",
             std::process::id()
         ));
         fs::create_dir_all(&root).expect("create Swift fixture");
@@ -765,9 +805,10 @@ mod tests {
         let root_argument = root.to_string_lossy().into_owned();
         let invocation = invocation(&["--cwd", &root_argument, "swift", "build"]);
         let spec = command_for(&invocation).expect("build command should be constructed");
-        assert_eq!(
-            spec.arguments(),
-            &[OsString::from("build"), OsString::from("--quiet")]
+        assert_eq!(spec.arguments(), &[OsString::from("build")]);
+        assert!(
+            spec.injected_options().is_empty(),
+            "swift build must not inject --quiet"
         );
         fs::remove_dir_all(root).expect("remove Swift fixture");
     }

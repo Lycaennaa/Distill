@@ -1,5 +1,6 @@
 use distill::{
-    Diagnostic, Digest, FALLBACK_LINE_LIMIT, OutputLine, Severity, Stream, compact_text,
+    Diagnostic, DiagnosticLocation, Digest, FALLBACK_LINE_LIMIT, OutputLine, Severity, Stream,
+    compact_text,
 };
 
 #[test]
@@ -215,4 +216,146 @@ fn kotlin_short_form_errors_become_diagnostics_with_relative_source() {
         "app/src/main/kotlin/com/example/MainActivity.kt: error:90: Unresolved reference 'DONT_KILL_INSTANCE'."
     );
     drop(std::fs::remove_dir_all(&root));
+}
+
+/// `SwiftPM` driver summaries carry huge, environment-dependent command lines
+/// and never name a source location; the real compiler diagnostics on the
+/// lines around them are what must survive instead.
+#[test]
+fn swiftpm_driver_summary_lines_are_not_diagnostics() {
+    let mut digest = Digest::default();
+    // Driver summaries: unlocated, and carrying compiler command-line payload.
+    digest.ingest(&OutputLine::new(
+        Stream::Stderr,
+        0,
+        "error: SwiftCompile normal arm64 failed with a nonzero exit code. Command line:     cd /Users/example/project",
+    ));
+    digest.ingest(&OutputLine::new(
+        Stream::Stderr,
+        1,
+        "error: Failed frontend command: /usr/bin/swift-frontend -frontend -emit-module -target arm64-apple-macosx14.0 --secret-flag",
+    ));
+    digest.ingest(&OutputLine::new(
+        Stream::Stderr,
+        2,
+        "error: /usr/bin/swift-frontend -frontend -emit-module -target arm64-apple-macosx14.0 --secret-flag",
+    ));
+    digest.ingest(&OutputLine::new(
+        Stream::Stderr,
+        3,
+        "error: SwiftEmitModule normal arm64 Emitting module for Bad failed with a nonzero exit code.",
+    ));
+    digest.ingest(&OutputLine::new(
+        Stream::Stderr,
+        4,
+        "error: SwiftDriver normal arm64 failed with a nonzero exit code. Command line: cd /Users/example/project",
+    ));
+    digest.ingest(&OutputLine::new(
+        Stream::Stderr,
+        5,
+        "warning: 'swift-repro': /usr/bin/swift-frontend -frontend -c -primary-file /Users/example/project/Package.swift -target arm64-apple-macosx14.0",
+    ));
+    // A task name the old prefix list did not know also drops: the rule is
+    // structural (unlocated + command-line payload), not a vocabulary list.
+    digest.ingest(&OutputLine::new(
+        Stream::Stderr,
+        6,
+        "error: SwiftCompileJob normal arm64 failed with a nonzero exit code. Command line: cd /Users/example/project",
+    ));
+    // Located compiler errors survive, even with the same payload wording.
+    digest.ingest(&OutputLine::new(
+        Stream::Stderr,
+        7,
+        "/Users/example/project/Sources/App/main.swift:2:18: error: cannot convert value of type 'String' to specified type 'Int'",
+    ));
+    digest.ingest(&OutputLine::new(
+        Stream::Stderr,
+        8,
+        "/Users/example/project/Sources/App/main.swift:9:1: error: Command line: expected expression",
+    ));
+    let groups = digest.diagnostics();
+    assert_eq!(groups.len(), 2);
+    let first = groups.first().expect("first diagnostic group");
+    assert_eq!(
+        first.source(),
+        Some("/Users/example/project/Sources/App/main.swift")
+    );
+    assert_eq!(
+        first.locations().first().and_then(DiagnosticLocation::line),
+        Some(2)
+    );
+    assert_eq!(
+        first
+            .locations()
+            .first()
+            .and_then(DiagnosticLocation::column),
+        Some(18)
+    );
+    assert_eq!(first.severity(), Severity::Error);
+    assert_eq!(
+        first.message(),
+        "cannot convert value of type 'String' to specified type 'Int'"
+    );
+    let second = groups.get(1).expect("second diagnostic group");
+    assert_eq!(
+        second.source(),
+        Some("/Users/example/project/Sources/App/main.swift")
+    );
+    assert_eq!(
+        second
+            .locations()
+            .first()
+            .and_then(DiagnosticLocation::line),
+        Some(9)
+    );
+    assert_eq!(second.message(), "Command line: expected expression");
+}
+
+/// Driver-summary lines that never parse as diagnostics must also stay out of
+/// the fallback tails: a failed run whose only output is driver noise would
+/// otherwise re-emit the huge command lines verbatim.
+#[test]
+fn swiftpm_driver_summary_lines_stay_out_of_fallback() {
+    let mut digest = Digest::default();
+    digest.ingest(&OutputLine::new(
+        Stream::Stderr,
+        0,
+        "error: SwiftCompile normal arm64 failed with a nonzero exit code. Command line:     cd /Users/example/project",
+    ));
+    digest.ingest(&OutputLine::new(
+        Stream::Stderr,
+        1,
+        "Failed frontend command:",
+    ));
+    digest.ingest(&OutputLine::new(
+        Stream::Stderr,
+        2,
+        "/usr/bin/swift-frontend -frontend -emit-module -target arm64-apple-macosx14.0 --secret-flag",
+    ));
+    // Colorized driver lines (ANSI around the severity token) must drop
+    // too: fallback lines are raw captured bytes, unlike DIAG parsing.
+    digest.ingest(&OutputLine::new(
+        Stream::Stderr,
+        3,
+        "\u{1b}[1;31merror:\u{1b}[0m SwiftCompile normal arm64 failed with a nonzero exit code. Command line:     cd /Users/example/project",
+    ));
+    digest.ingest(&OutputLine::new(
+        Stream::Stderr,
+        4,
+        "\u{1b}[1;31merror:\u{1b}[0m Build failed",
+    ));
+    digest.ingest(&OutputLine::new(Stream::Stderr, 5, "error: Build failed"));
+    let fallback = digest.fallback_lines();
+    assert_eq!(fallback.len(), 2);
+    assert_eq!(
+        fallback[0].text(),
+        "\u{1b}[1;31merror:\u{1b}[0m Build failed"
+    );
+    assert_eq!(fallback[1].text(), "error: Build failed");
+    assert!(
+        digest
+            .diagnostics()
+            .iter()
+            .any(|group| group.message() == "Build failed")
+    );
 }

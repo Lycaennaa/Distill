@@ -328,6 +328,7 @@ impl Digest {
             .stderr_tail
             .iter()
             .chain(self.stdout_tail.iter())
+            .filter(|line| !super::swiftpm::is_driver_summary_line(line.text()))
             .cloned()
             .collect::<Vec<_>>();
         candidates.sort_unstable_by(|left, right| {
