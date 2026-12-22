@@ -8,6 +8,7 @@ Notable user-visible changes are recorded here.
 - Add Cargo check and run support, including forwarding arguments after `--` to the launched program.
 - Surface Kotlin `e:`/`w:` compiler diagnostics (for example, `Unresolved reference`) in normal `DIAG` output on Gradle failures, without `--save-log`.
 - Surface located Swift compiler errors as `DIAG` records on default `swift build`/`swift test` failures instead of only `DIAG: <unknown>: error: Build failed`; SwiftPM driver summaries and command lines are no longer emitted as diagnostics.
+- Emit `TEST` totals and failure details for default `xcode test` runs; `xcodebuild -quiet` previously suppressed the `Test Case`/`Executed` lines Distill parses, so test results were hidden. `xcode build` still injects `-quiet`, and user-supplied `-quiet` is still forwarded unchanged.
 
 ## v3.0.0
 

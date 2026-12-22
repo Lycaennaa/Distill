@@ -296,3 +296,179 @@ fn xcode_list_emits_each_compact_section() -> TestResult {
     fs::remove_dir_all(root)?;
     Ok(())
 }
+
+#[test]
+fn xcode_test_emits_test_records_and_filters_unlocated_notes() -> TestResult {
+    let root = fixture("xcode-test")?;
+    fs::create_dir(root.join("Demo.xcodeproj"))?;
+    let bin = root.join("bin");
+    fs::create_dir(&bin)?;
+    let fake_xcodebuild = bin.join("xcodebuild");
+    fs::write(
+        &fake_xcodebuild,
+        "#!/bin/sh\nprintf '%s\\n' 'note: Building targets in dependency order'\nprintf '%s\\n' \"Test Case '-[DemoTests testPass]' passed (0.001 seconds).\"\nprintf '%s\\n' \"Test Case '-[DemoTests testFail]' failed: assertion failed.\"\nprintf '%s\\n' 'note: Target dependency graph (2 targets)'\nprintf '%s\\n' 'DemoTests.swift:12: note: located compiler note survives'\nprintf '%s\\n' 'Executed 2 tests, with 1 failure (0 unexpected) in 0.2 seconds'\nexit 65\n",
+    )?;
+    let mut permissions = fs::metadata(&fake_xcodebuild)?.permissions();
+    permissions.set_mode(0o700);
+    fs::set_permissions(&fake_xcodebuild, permissions)?;
+    let output = run_distill(
+        &[
+            "--cwd",
+            root.to_str().ok_or("fixture path is not UTF-8")?,
+            "xcode",
+            "test",
+            "--",
+            "-project",
+            "Demo.xcodeproj",
+            "-scheme",
+            "Demo",
+        ],
+        &bin,
+    )?;
+
+    assert_eq!(output.status.code(), Some(65));
+    assert_eq!(output.stderr, Vec::<u8>::new());
+    let stdout = String::from_utf8(output.stdout)?;
+    assert!(stdout.contains("TEST: executed=2 passed=1 failed=1 skipped=0"));
+    assert!(stdout.contains("TEST: failed -[DemoTests testFail]"));
+    assert!(stdout.contains("class=test owner=child"));
+    assert!(!stdout.contains("Building targets in dependency order"));
+    assert!(!stdout.contains("Target dependency graph"));
+    // Located notes survive; only unlocated `note:` chatter is filtered.
+    assert!(
+        stdout.contains("DemoTests.swift: note:12: located compiler note survives"),
+        "located note must be emitted as DIAG: {stdout}"
+    );
+    assert!(stdout.lines().all(|line| !line.starts_with("DISTILL ")));
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn xcode_failure_with_only_unlocated_notes_emits_no_diag_or_fallback_notes() -> TestResult {
+    let root = fixture("xcode-notes-only")?;
+    fs::create_dir(root.join("Demo.xcodeproj"))?;
+    let bin = root.join("bin");
+    fs::create_dir(&bin)?;
+    let fake_xcodebuild = bin.join("xcodebuild");
+    fs::write(
+        &fake_xcodebuild,
+        "#!/bin/sh\nprintf '%s\\n' 'note: Building targets in dependency order'\nprintf '%s\\n' 'note: Using codesigning identity override: -'\nprintf '%s\\n' 'note: Target dependency graph (2 targets)'\nprintf '%s\\n' 'DemoTests.swift: note: bare filename note with no line number'\nexit 65\n",
+    )?;
+    let mut permissions = fs::metadata(&fake_xcodebuild)?.permissions();
+    permissions.set_mode(0o700);
+    fs::set_permissions(&fake_xcodebuild, permissions)?;
+    let output = run_distill(
+        &[
+            "--cwd",
+            root.to_str().ok_or("fixture path is not UTF-8")?,
+            "xcode",
+            "test",
+            "--",
+            "-project",
+            "Demo.xcodeproj",
+            "-scheme",
+            "Demo",
+        ],
+        &bin,
+    )?;
+
+    assert_eq!(output.status.code(), Some(65));
+    assert_eq!(output.stderr, Vec::<u8>::new());
+    let stdout = String::from_utf8(output.stdout)?;
+    assert!(
+        !stdout.contains("Building targets in dependency order"),
+        "unlocated note leaked: {stdout}"
+    );
+    assert!(
+        !stdout.contains("codesigning identity override"),
+        "unlocated note leaked: {stdout}"
+    );
+    assert!(
+        !stdout.contains("bare filename note"),
+        "bare-filename note leaked: {stdout}"
+    );
+    assert!(stdout.contains("class=test owner=child"));
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn xcode_mixed_bare_and_located_note_keeps_only_the_located_instance() -> TestResult {
+    let root = fixture("xcode-mixed-note")?;
+    fs::create_dir(root.join("Demo.xcodeproj"))?;
+    let bin = root.join("bin");
+    fs::create_dir(&bin)?;
+    let fake_xcodebuild = bin.join("xcodebuild");
+    fs::write(
+        &fake_xcodebuild,
+        "#!/bin/sh\nprintf '%s\\n' 'DemoTests.swift: note: shared compiler note'\nprintf '%s\\n' 'DemoTests.swift:12: note: shared compiler note'\nexit 65\n",
+    )?;
+    let mut permissions = fs::metadata(&fake_xcodebuild)?.permissions();
+    permissions.set_mode(0o700);
+    fs::set_permissions(&fake_xcodebuild, permissions)?;
+    let output = run_distill(
+        &[
+            "--cwd",
+            root.to_str().ok_or("fixture path is not UTF-8")?,
+            "xcode",
+            "test",
+            "--",
+            "-project",
+            "Demo.xcodeproj",
+            "-scheme",
+            "Demo",
+        ],
+        &bin,
+    )?;
+
+    assert_eq!(output.status.code(), Some(65));
+    let stdout = String::from_utf8(output.stdout)?;
+    assert!(
+        stdout.contains("DemoTests.swift: note:12: shared compiler note"),
+        "located instance must survive: {stdout}"
+    );
+    assert!(
+        !stdout.contains("<unknown>"),
+        "bare instance must be pruned, not rendered as <unknown>: {stdout}"
+    );
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn cargo_note_lines_are_not_filtered_from_fallback() -> TestResult {
+    let root = fixture("cargo-note-fallback")?;
+    let bin = root.join("bin");
+    fs::create_dir(&bin)?;
+    let fake_cargo = bin.join("cargo");
+    fs::write(
+        &fake_cargo,
+        "#!/bin/sh\nprintf '%s\\n' 'note: Building targets in dependency order'\nprintf '%s\\n' 'Foo.swift: note: bare filename note'\nexit 101\n",
+    )?;
+    let mut permissions = fs::metadata(&fake_cargo)?.permissions();
+    permissions.set_mode(0o700);
+    fs::set_permissions(&fake_cargo, permissions)?;
+    let output = run_distill(
+        &[
+            "--cwd",
+            root.to_str().ok_or("fixture path is not UTF-8")?,
+            "cargo",
+            "build",
+        ],
+        &bin,
+    )?;
+
+    assert_eq!(output.status.code(), Some(101));
+    let stdout = String::from_utf8(output.stdout)?;
+    assert!(
+        stdout.contains("Building targets in dependency order"),
+        "non-Xcode note lines must stay visible: {stdout}"
+    );
+    assert!(
+        stdout.contains("bare filename note"),
+        "non-Xcode note lines must stay visible: {stdout}"
+    );
+    fs::remove_dir_all(root)?;
+    Ok(())
+}

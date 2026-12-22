@@ -58,6 +58,27 @@ pub fn compact_text(value: &str) -> String {
         .join(" ")
 }
 
+/// True when `value` is an unlocated `note:` line: a bare severity token
+/// with no `path:line` prefix. xcodebuild prints such lines for build
+/// chatter (dependency graphs, codesigning overrides); the digest drops
+/// them for Xcode so they never surface as `DIAG` or `FALLBACK` records.
+/// A bare filename with no line number (`Foo.swift: note: ...`) also counts
+/// as unlocated, matching the `SwiftPM` driver-summary definition.
+#[must_use]
+pub fn is_unlocated_note(value: &str) -> bool {
+    let stripped = strip_ansi(value);
+    let value = stripped.trim();
+    // A located note carries a `path:line` (or `path:line:column`) prefix
+    // before the `note:` marker; anything else is unlocated chatter.
+    let Some((prefix, _message)) = value.split_once(": note:") else {
+        return value.starts_with("note:");
+    };
+    let Some((_, last)) = prefix.rsplit_once(':') else {
+        return true;
+    };
+    last.trim().parse::<u32>().is_err()
+}
+
 /// Parse one or more compiler, linter, Cargo, or Clippy diagnostics.
 #[must_use]
 pub fn parse_diagnostics(value: &str) -> Vec<Diagnostic> {
@@ -411,6 +432,31 @@ fn json_u32(value: Option<&Value>) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unlocated_note_detection() {
+        assert!(is_unlocated_note(
+            "note: Building targets in dependency order"
+        ));
+        assert!(is_unlocated_note(
+            "note: Using codesigning identity override: -"
+        ));
+        assert!(is_unlocated_note(
+            "  note: Target dependency graph (2 targets)"
+        ));
+        // Bare filename with no line number is still unlocated.
+        assert!(is_unlocated_note("Foo.swift: note: something"));
+        // Located notes (path:line) and non-notes are not unlocated notes.
+        assert!(!is_unlocated_note(
+            "Foo.swift:12: note: located compiler note"
+        ));
+        assert!(!is_unlocated_note("error: cannot find 'x' in scope"));
+        // Message itself containing ": note:" stays located.
+        assert!(!is_unlocated_note(
+            "Foo.swift:12: note: see note: elsewhere"
+        ));
+        assert!(!is_unlocated_note("note"));
+    }
+
     use super::*;
 
     #[test]

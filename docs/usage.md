@@ -20,6 +20,8 @@ distill --save-log ./build.log xcode build --scheme Demo
 distill --open --stream xcode build
 ```
 
+`xcode build` is quieted by default; `xcode test` is not, because `xcodebuild -quiet` suppresses the `Test Case`/`Executed` lines Distill parses into `TEST` records (only a `Failing tests:` list survives). Un-quieted unlocated `note:` chatter is filtered from both `DIAG` and `FALLBACK` output; other progress lines are not emitted as `DIAG` records.
+
 </details>
 
 <details>

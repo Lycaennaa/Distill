@@ -22,7 +22,7 @@ fn captures_both_streams_and_keeps_success_with_warning() {
 
     assert!(execution.report().final_status().is_success());
     assert_eq!(execution.digest().diagnostics().len(), 1);
-    assert_eq!(execution.digest().fallback_lines().len(), 2);
+    assert_eq!(execution.digest().fallback_lines(false).len(), 2);
 }
 
 #[test]
@@ -44,7 +44,7 @@ fn failing_child_uses_signal_tail_fallback() {
     );
     assert_eq!(execution.report().final_status().code(), 7);
     assert!(!execution.digest().has_diagnostics());
-    assert_eq!(execution.digest().fallback_lines().len(), 1);
+    assert_eq!(execution.digest().fallback_lines(false).len(), 1);
 }
 
 #[test]
@@ -85,7 +85,7 @@ fn timeout_keeps_a_non_newline_terminated_output_fragment() {
     assert!(
         execution
             .digest()
-            .fallback_lines()
+            .fallback_lines(false)
             .iter()
             .any(|line| line.text().contains("partial-without-newline"))
     );
@@ -153,7 +153,7 @@ fn bounds_an_oversized_capture_line() {
         &CancellationToken::new(),
     )
     .expect("execution should complete");
-    let lines = execution.digest().fallback_lines();
+    let lines = execution.digest().fallback_lines(false);
     let line = lines
         .first()
         .expect("fallback should retain the output line");
@@ -215,7 +215,7 @@ fn closes_child_stdin() {
     .expect("execution should complete");
 
     assert!(execution.report().final_status().is_success());
-    assert_eq!(execution.digest().fallback_lines().len(), 1);
+    assert_eq!(execution.digest().fallback_lines(false).len(), 1);
 }
 
 #[test]

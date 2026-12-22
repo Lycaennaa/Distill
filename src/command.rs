@@ -427,7 +427,12 @@ fn automatic_flags(tool: Tool, action: Action, forwarded: &[OsString]) -> Vec<Os
             vec![OsString::from("--test-reporter=tap")]
         }
 
-        (Tool::Xcode, Action::Build | Action::Test) if !has_user_verbosity(forwarded) => {
+        // Only Xcode builds are quieted. `xcodebuild -quiet` suppresses the
+        // `Test Case`/`Executed` lines the digest parses into TEST records
+        // (only "Failing tests:" survives), so `xcode test` is deliberately
+        // unquieted; progress lines are not emitted as DIAG records.
+        // User-supplied `-quiet` is forwarded unchanged.
+        (Tool::Xcode, Action::Build) if !has_user_verbosity(forwarded) => {
             vec![OsString::from("-quiet")]
         }
         // SwiftPM's `--quiet` suppresses compiler diagnostics entirely (only
@@ -463,7 +468,8 @@ fn automatic_flags(tool: Tool, action: Action, forwarded: &[OsString]) -> Vec<Os
 pub fn has_user_verbosity(arguments: &[OsString]) -> bool {
     arguments_before_child_separator(arguments).any(|argument| {
         argument.to_str().is_some_and(|text| {
-            ["--quiet", "-q", "--verbose", "-v"].contains(&text) || is_bundled_verbose(text)
+            ["--quiet", "-q", "--verbose", "-v", "-quiet", "-verbose"].contains(&text)
+                || is_bundled_verbose(text)
         })
     })
 }
@@ -835,6 +841,99 @@ mod tests {
                 OsString::from("-vv")
             ]
         );
+    }
+    /// Build the `xcode` spec for `args` against a fresh `Demo.xcodeproj`
+    /// fixture under `target/`, returning the root for cleanup.
+    fn xcode_spec(name: &str, args: &[&str]) -> (PathBuf, CommandSpec) {
+        let root =
+            PathBuf::from("target").join(format!("distill-command-{name}-{}", std::process::id()));
+        fs::create_dir_all(root.join("Demo.xcodeproj")).expect("create Xcode fixture");
+        let root_argument = root.to_string_lossy().into_owned();
+        let mut invocation_args = vec!["--cwd", root_argument.as_str()];
+        invocation_args.extend_from_slice(args);
+        let spec = command_for(&invocation(&invocation_args))
+            .expect("xcode command should be constructed");
+        (root, spec)
+    }
+
+    #[test]
+    fn xcode_test_constructs_command_without_quiet_flag() {
+        let (root, spec) = xcode_spec(
+            "xcode_test_constructs_command_without_quiet_flag",
+            &["xcode", "test"],
+        );
+        // `-quiet` would suppress the Test Case/Executed lines the digest
+        // parses, so no quiet flag may be injected for `xcode test`.
+        assert!(
+            !spec.arguments().contains(&OsString::from("-quiet")),
+            "xcode test must not inject -quiet"
+        );
+        assert!(
+            !spec.injected_options().contains(&OsString::from("-quiet")),
+            "xcode test must not inject -quiet"
+        );
+        fs::remove_dir_all(root).expect("remove Xcode fixture");
+    }
+
+    #[test]
+    fn xcode_build_still_injects_quiet_flag() {
+        let (root, spec) = xcode_spec("xcode_build_still_injects_quiet_flag", &["xcode", "build"]);
+        assert!(
+            spec.injected_options().contains(&OsString::from("-quiet")),
+            "xcode build should inject -quiet"
+        );
+        fs::remove_dir_all(root).expect("remove Xcode fixture");
+    }
+
+    #[test]
+    fn xcode_test_explicit_quiet_is_forwarded_unchanged() {
+        let (root, spec) = xcode_spec(
+            "xcode_test_explicit_quiet_is_forwarded_unchanged",
+            &["xcode", "test", "--", "-quiet", "-scheme", "Demo"],
+        );
+        assert!(
+            spec.arguments().contains(&OsString::from("-quiet")),
+            "user-supplied -quiet must be forwarded"
+        );
+        assert!(
+            !spec.injected_options().contains(&OsString::from("-quiet")),
+            "user-supplied -quiet must be forwarded, not injected"
+        );
+        fs::remove_dir_all(root).expect("remove Xcode fixture");
+    }
+
+    #[test]
+    fn xcode_build_explicit_quiet_is_forwarded_not_injected() {
+        let (root, spec) = xcode_spec(
+            "xcode_build_explicit_quiet_is_forwarded_not_injected",
+            &["xcode", "build", "--", "-quiet", "-scheme", "Demo"],
+        );
+        assert!(
+            spec.arguments().contains(&OsString::from("-quiet")),
+            "user-supplied -quiet must be forwarded"
+        );
+        assert!(
+            !spec.injected_options().contains(&OsString::from("-quiet")),
+            "user-supplied -quiet must be forwarded, not injected"
+        );
+        fs::remove_dir_all(root).expect("remove Xcode fixture");
+    }
+
+    #[test]
+    fn xcode_build_explicit_verbose_is_forwarded_not_quieted() {
+        let (root, spec) = xcode_spec(
+            "xcode_build_explicit_verbose_is_forwarded_not_quieted",
+            &["xcode", "build", "--", "-verbose", "-scheme", "Demo"],
+        );
+        assert!(
+            spec.arguments().contains(&OsString::from("-verbose")),
+            "user-supplied -verbose must be forwarded"
+        );
+        assert!(
+            !spec.injected_options().contains(&OsString::from("-quiet")),
+            "user-supplied -verbose must suppress -quiet injection"
+        );
+        fs::remove_dir_all(root).expect("remove Xcode fixture");
     }
 
     #[test]

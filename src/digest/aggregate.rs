@@ -122,6 +122,13 @@ impl DiagnosticGroup {
         &self.locations
     }
 
+    /// Drop locations without a line number (bare `path: note:` chatter
+    /// merged into an otherwise located group). A group left with no
+    /// locations renders nothing and is dropped by the caller.
+    pub fn retain_located_locations(&mut self) {
+        self.locations.retain(|location| location.line.is_some());
+    }
+
     #[must_use]
     pub fn count(&self) -> usize {
         self.locations.iter().fold(0_usize, |total, location| {
@@ -321,14 +328,20 @@ impl Digest {
         self.gradle.build_failure()
     }
 
-    /// Select at most 20 lines from the two bounded stream tails.
+    /// Select at most 20 lines from the two bounded stream tails. The
+    /// unlocated-`note:` filter applies only to Xcode runs: other tools'
+    /// `note:` lines are meaningful output, and dropping them would
+    /// narrow the fallback safety net for no benefit.
     #[must_use]
-    pub fn fallback_lines(&self) -> Vec<OutputLine> {
+    pub fn fallback_lines(&self, xcode: bool) -> Vec<OutputLine> {
         let mut candidates = self
             .stderr_tail
             .iter()
             .chain(self.stdout_tail.iter())
-            .filter(|line| !super::swiftpm::is_driver_summary_line(line.text()))
+            .filter(|line| {
+                !super::swiftpm::is_driver_summary_line(line.text())
+                    && (!xcode || !super::parser::is_unlocated_note(line.text()))
+            })
             .cloned()
             .collect::<Vec<_>>();
         candidates.sort_unstable_by(|left, right| {

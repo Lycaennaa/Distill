@@ -97,7 +97,7 @@ fn fallback_uses_bounded_tails_and_deterministic_stream_order() {
         ));
     }
 
-    let lines = digest.fallback_lines();
+    let lines = digest.fallback_lines(false);
     assert_eq!(lines.len(), FALLBACK_LINE_LIMIT);
     assert_eq!(lines.first().map(OutputLine::stream), Some(Stream::Stderr));
     assert_eq!(lines.first().map(OutputLine::ordinal), Some(15));
@@ -345,7 +345,7 @@ fn swiftpm_driver_summary_lines_stay_out_of_fallback() {
         "\u{1b}[1;31merror:\u{1b}[0m Build failed",
     ));
     digest.ingest(&OutputLine::new(Stream::Stderr, 5, "error: Build failed"));
-    let fallback = digest.fallback_lines();
+    let fallback = digest.fallback_lines(false);
     assert_eq!(fallback.len(), 2);
     assert_eq!(
         fallback[0].text(),

@@ -63,6 +63,23 @@ fn emit_execution(
         emit_test_records(execution, gradle_test_summary, policy);
     }
     let diagnostics = execution.digest().diagnostics();
+    // Un-quieted xcodebuild prints unlocated `note:` chatter (dependency
+    // graphs, codesigning overrides, stub executors); located compiler
+    // notes still surface. `fallback_lines` applies the same predicate to
+    // raw tails for Xcode, so the chatter cannot re-leak through fallback.
+    let diagnostics = if tool == Tool::Xcode {
+        diagnostics
+            .into_iter()
+            .filter_map(|mut group| {
+                if group.severity() == Severity::Note {
+                    group.retain_located_locations();
+                }
+                (!group.locations().is_empty()).then_some(group)
+            })
+            .collect::<Vec<_>>()
+    } else {
+        diagnostics
+    };
     if tool == Tool::Swift
         && action == Action::Lint
         && diagnostics
@@ -85,12 +102,12 @@ fn emit_execution(
     let has_test_failures = !execution.digest().test_failures().is_empty()
         || gradle_test_summary.is_some_and(|summary| summary.failed > 0);
     if !final_status.is_success()
-        && !execution.digest().has_diagnostics()
+        && diagnostics.is_empty()
         && !has_test_failures
         && !has_gradle_failure
     {
         emit(RecordKind::Fallback, "no recognized diagnostics", policy);
-        for line in execution.digest().fallback_lines() {
+        for line in execution.digest().fallback_lines(tool == Tool::Xcode) {
             let payload = format!("{}: {}", line.stream(), compact_text(line.text()));
             emit(RecordKind::Fallback, &payload, policy);
         }
